@@ -15,9 +15,11 @@ import (
 )
 
 // prefijoStock es todo lo que el gateway publica de stock-service: consultar
-// stock, reservar y ver o mover las órdenes de reposición. El webhook de FAV
-// (/webhooks/fav) queda afuera a propósito: FAV lo llama directo, nunca por el
-// gateway (ADR-009).
+// stock, reservar, el ABM de stock (/api/v1/stock/productos, HU-16) y ver o
+// mover las órdenes de reposición. Es un prefijo y no una lista de rutas, así
+// que una ruta nueva debajo de /api/v1/stock/ no necesita tocar el gateway. El
+// webhook de FAV (/webhooks/fav) queda afuera a propósito: FAV lo llama
+// directo, nunca por el gateway (ADR-009).
 const prefijoStock = "/api/v1/stock/"
 
 // proxyStock reenvía a la única instancia de stock-service. No hay balanceo ni

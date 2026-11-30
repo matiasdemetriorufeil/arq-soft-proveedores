@@ -24,8 +24,11 @@ import (
 // 503 en lugar de colgarse.
 const TimeoutConsulta = 2 * time.Second
 
-// codigoViolacionUnica es el SQLSTATE de unique_violation en PostgreSQL.
-const codigoViolacionUnica = "23505"
+// SQLSTATE de PostgreSQL que esta capa traduce a errores propios.
+const (
+	codigoViolacionUnica = "23505" // unique_violation
+	codigoViolacionFK    = "23503" // foreign_key_violation
+)
 
 // Errores de la capa de datos. La capa de servicio los traduce a errores de
 // negocio; no viajan hasta el handler.
@@ -35,6 +38,11 @@ var (
 	// ErrClaveDuplicada indica que otro INSERT ya usó esa clave de
 	// idempotencia. Es la carrera entre dos reintentos de la misma reserva.
 	ErrClaveDuplicada = errors.New("clave de idempotencia duplicada")
+	// ErrSKUDuplicado indica que ya hay una fila de stock para ese SKU.
+	ErrSKUDuplicado = errors.New("el SKU ya tiene stock")
+	// ErrFilaReferenciada indica que otras filas apuntan a este SKU (reservas
+	// u órdenes de reposición), así que la base no deja borrarlo.
+	ErrFilaReferenciada = errors.New("el SKU está referenciado")
 )
 
 // Stock es una fila de stock_productos.
@@ -206,6 +214,75 @@ func (r *Repo) AplicarReserva(ctx context.Context, tx Tx, sku string, cantidad i
 	}
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("aplicar reserva: se actualizaron %d filas", tag.RowsAffected())
+	}
+	return nil
+}
+
+const queryInsertarStock = `
+INSERT INTO stock_productos (sku, disponible, minimo)
+VALUES ($1, $2, $3)
+RETURNING sku, disponible, reservado, minimo`
+
+// InsertarStock da de alta la fila de stock de un SKU. Si ya existe devuelve
+// ErrSKUDuplicado: el alta no pisa el stock de un producto que ya se está
+// moviendo. No recibe `reservado` a propósito —nace en 0 y solo lo mueven las
+// reservas—, así que un alta no puede inventar unidades reservadas.
+func (r *Repo) InsertarStock(ctx context.Context, sku string, disponible, minimo int) (Stock, error) {
+	ctx, cancel := context.WithTimeout(ctx, TimeoutConsulta)
+	defer cancel()
+
+	var s Stock
+	err := r.pool.QueryRow(ctx, queryInsertarStock, sku, disponible, minimo).
+		Scan(&s.SKU, &s.Disponible, &s.Reservado, &s.Minimo)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == codigoViolacionUnica {
+		return Stock{}, ErrSKUDuplicado
+	}
+	if err != nil {
+		return Stock{}, fmt.Errorf("insertar stock: %w", err)
+	}
+	return s, nil
+}
+
+const queryActualizarStock = `
+UPDATE stock_productos
+SET disponible = $2, minimo = $3, actualizado_en = now()
+WHERE sku = $1
+RETURNING sku, disponible, reservado, minimo`
+
+// ActualizarStock fija el disponible y el mínimo del SKU dentro de la
+// transacción que ya bloqueó la fila. `reservado` no se toca: lo mueven las
+// reservas, y dejar que el ABM lo escribiera rompería la cuenta de lo que
+// efectivamente está comprometido.
+func (r *Repo) ActualizarStock(ctx context.Context, tx Tx, sku string, disponible, minimo int) (Stock, error) {
+	var s Stock
+	err := tx.pgxTx().QueryRow(ctx, queryActualizarStock, sku, disponible, minimo).
+		Scan(&s.SKU, &s.Disponible, &s.Reservado, &s.Minimo)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Stock{}, ErrNoEncontrado
+	}
+	if err != nil {
+		return Stock{}, fmt.Errorf("actualizar stock: %w", err)
+	}
+	return s, nil
+}
+
+const queryBorrarStock = `DELETE FROM stock_productos WHERE sku = $1`
+
+// BorrarStock elimina la fila de stock dentro de la transacción que la bloqueó.
+// Si quedan reservas u órdenes de reposición apuntando al SKU, la foreign key
+// lo impide y devuelve ErrFilaReferenciada: el historial no se borra en cascada.
+func (r *Repo) BorrarStock(ctx context.Context, tx Tx, sku string) error {
+	tag, err := tx.pgxTx().Exec(ctx, queryBorrarStock, sku)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == codigoViolacionFK {
+		return ErrFilaReferenciada
+	}
+	if err != nil {
+		return fmt.Errorf("borrar stock: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNoEncontrado
 	}
 	return nil
 }

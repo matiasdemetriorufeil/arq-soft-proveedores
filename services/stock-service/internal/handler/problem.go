@@ -23,6 +23,9 @@ const (
 	CodigoProveedorNoDisponible = "PROVEEDOR_NO_DISPONIBLE"
 	CodigoFirmaInvalida         = "FIRMA_INVALIDA"
 	CodigoAvisoInvalido         = "AVISO_INVALIDO"
+	// Propios del ABM de stock (HU-16).
+	CodigoSKUYaExiste           = "SKU_YA_EXISTE"
+	CodigoStockEnUso            = "STOCK_EN_USO"
 	tipoProblemaBase            = "https://github.com/matiasdemetriorufeil/arq-soft-proveedores/blob/main/docs/contracts/README.md#"
 	contentTypeProblem          = "application/problem+json"
 	contentTypeJSON             = "application/json"
@@ -54,6 +57,8 @@ var titulos = map[string]string{
 	CodigoProveedorNoDisponible: "FAV no está disponible",
 	CodigoFirmaInvalida:         "Firma del aviso inválida",
 	CodigoAvisoInvalido:         "Aviso inválido",
+	CodigoSKUYaExiste:           "El SKU ya tiene stock",
+	CodigoStockEnUso:            "El stock está en uso",
 }
 
 func escribirProblema(w http.ResponseWriter, r *http.Request, status int, code, detail string) {

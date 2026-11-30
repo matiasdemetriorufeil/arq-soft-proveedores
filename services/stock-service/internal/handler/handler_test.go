@@ -26,6 +26,9 @@ type servicioFalso struct {
 	repetida bool
 	stock    repository.Stock
 	err      error
+	// llamadas cuenta las operaciones del ABM que llegaron al servicio: con 0
+	// se comprueba que la validación del cuerpo rechazó antes de bajar de capa.
+	llamadas int
 }
 
 func (f *servicioFalso) Reservar(_ context.Context, _ string, _ int, _ string) (repository.Reserva, bool, error) {
@@ -34,6 +37,21 @@ func (f *servicioFalso) Reservar(_ context.Context, _ string, _ int, _ string) (
 
 func (f *servicioFalso) Stock(_ context.Context, _ string) (repository.Stock, error) {
 	return f.stock, f.err
+}
+
+func (f *servicioFalso) CrearStock(_ context.Context, _ string, _, _ int) (repository.Stock, error) {
+	f.llamadas++
+	return f.stock, f.err
+}
+
+func (f *servicioFalso) ModificarStock(_ context.Context, _ string, _, _ int) (repository.Stock, error) {
+	f.llamadas++
+	return f.stock, f.err
+}
+
+func (f *servicioFalso) EliminarStock(_ context.Context, _ string) error {
+	f.llamadas++
+	return f.err
 }
 
 type saludFalsa struct{ err error }
@@ -86,6 +104,129 @@ func exigirProblema(t *testing.T, rec *httptest.ResponseRecorder, status int, co
 	}
 	if p.Title == "" || p.Detail == "" {
 		t.Errorf("el problema tiene que traer title y detail; trae %+v", p)
+	}
+}
+
+// --- ABM de stock (HU-16) -----------------------------------------------------
+
+func pedir(t *testing.T, srv http.Handler, metodo, ruta, cuerpo string) *httptest.ResponseRecorder {
+	t.Helper()
+	var lector io.Reader
+	if cuerpo != "" {
+		lector = strings.NewReader(cuerpo)
+	}
+	req := httptest.NewRequest(metodo, ruta, lector)
+	req.Header.Set("X-API-Key", claveAPI)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestCrearStockDevuelve201ConLaFila(t *testing.T) {
+	svc := &servicioFalso{stock: repository.Stock{SKU: "BAT-LFP-10KWH", Disponible: 7, Minimo: 2}}
+	srv := nuevoServidor(svc, saludFalsa{})
+
+	rec := pedir(t, srv, http.MethodPost, "/api/v1/stock/productos", `{"sku":"BAT-LFP-10KWH","disponible":7,"minimo":2}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d (cuerpo: %s)", rec.Code, rec.Body.String())
+	}
+	if loc := rec.Header().Get("Location"); loc != "/api/v1/stock/BAT-LFP-10KWH" {
+		t.Errorf("Location = %q", loc)
+	}
+	var st repository.Stock
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("el cuerpo no es la fila de stock: %v", err)
+	}
+	if st.SKU != "BAT-LFP-10KWH" || st.Disponible != 7 || st.Minimo != 2 {
+		t.Errorf("stock = %+v", st)
+	}
+}
+
+func TestModificarStockDevuelve200YEliminarDevuelve204(t *testing.T) {
+	svc := &servicioFalso{stock: repository.Stock{SKU: "PAN-450W-MONO", Disponible: 25, Minimo: 5}}
+	srv := nuevoServidor(svc, saludFalsa{})
+
+	rec := pedir(t, srv, http.MethodPut, "/api/v1/stock/productos/PAN-450W-MONO", `{"disponible":25,"minimo":5}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT status = %d (cuerpo: %s)", rec.Code, rec.Body.String())
+	}
+
+	rec = pedir(t, srv, http.MethodDelete, "/api/v1/stock/productos/PAN-450W-MONO", "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE status = %d (cuerpo: %s)", rec.Code, rec.Body.String())
+	}
+	if rec.Body.Len() != 0 {
+		t.Errorf("un 204 no puede traer cuerpo: %s", rec.Body.String())
+	}
+}
+
+// El cuerpo se valida antes de bajar a la capa de negocio: con un entero mal
+// formado el servicio no se llama.
+func TestCuerpoInvalidoDelABMNoLlegaAlServicio(t *testing.T) {
+	casos := map[string]struct {
+		metodo, ruta, cuerpo string
+	}{
+		"sin sku":              {http.MethodPost, "/api/v1/stock/productos", `{"disponible":1,"minimo":0}`},
+		"sin disponible":       {http.MethodPost, "/api/v1/stock/productos", `{"sku":"X","minimo":0}`},
+		"sin minimo":           {http.MethodPost, "/api/v1/stock/productos", `{"sku":"X","disponible":1}`},
+		"disponible negativo":  {http.MethodPost, "/api/v1/stock/productos", `{"sku":"X","disponible":-1,"minimo":0}`},
+		"disponible decimal":   {http.MethodPost, "/api/v1/stock/productos", `{"sku":"X","disponible":1.5,"minimo":0}`},
+		"disponible en texto":  {http.MethodPost, "/api/v1/stock/productos", `{"sku":"X","disponible":"1","minimo":0}`},
+		"json roto":            {http.MethodPost, "/api/v1/stock/productos", `{`},
+		"modificación sin min": {http.MethodPut, "/api/v1/stock/productos/X", `{"disponible":1}`},
+	}
+	for nombre, c := range casos {
+		t.Run(nombre, func(t *testing.T) {
+			svc := &servicioFalso{}
+			rec := pedir(t, nuevoServidor(svc, saludFalsa{}), c.metodo, c.ruta, c.cuerpo)
+			exigirProblema(t, rec, http.StatusBadRequest, handler.CodigoParametroInvalido)
+			if svc.llamadas != 0 {
+				t.Errorf("el servicio se llamó %d veces con un cuerpo inválido", svc.llamadas)
+			}
+		})
+	}
+}
+
+func TestErroresDeNegocioDelABMSeTraducen(t *testing.T) {
+	casos := map[string]struct {
+		err                  error
+		status               int
+		code                 string
+		metodo, ruta, cuerpo string
+	}{
+		"SKU repetido": {service.ErrSKUYaExiste, http.StatusConflict, handler.CodigoSKUYaExiste,
+			http.MethodPost, "/api/v1/stock/productos", `{"sku":"X","disponible":1,"minimo":0}`},
+		"stock en uso": {service.ErrStockEnUso, http.StatusConflict, handler.CodigoStockEnUso,
+			http.MethodDelete, "/api/v1/stock/productos/X", ""},
+		"no existe": {service.ErrProductoNoEncontrado, http.StatusNotFound, handler.CodigoProductoNoEncontrado,
+			http.MethodPut, "/api/v1/stock/productos/X", `{"disponible":1,"minimo":0}`},
+		"base caída": {errors.New("connection refused"), http.StatusServiceUnavailable, handler.CodigoNoDisponible,
+			http.MethodDelete, "/api/v1/stock/productos/X", ""},
+	}
+	for nombre, c := range casos {
+		t.Run(nombre, func(t *testing.T) {
+			srv := nuevoServidor(&servicioFalso{err: c.err}, saludFalsa{})
+			exigirProblema(t, pedir(t, srv, c.metodo, c.ruta, c.cuerpo), c.status, c.code)
+		})
+	}
+}
+
+func TestElABMExigeAPIKey(t *testing.T) {
+	srv := nuevoServidor(&servicioFalso{}, saludFalsa{})
+	for _, caso := range []struct{ metodo, ruta, cuerpo string }{
+		{http.MethodPost, "/api/v1/stock/productos", `{"sku":"X","disponible":1,"minimo":0}`},
+		{http.MethodPut, "/api/v1/stock/productos/X", `{"disponible":1,"minimo":0}`},
+		{http.MethodDelete, "/api/v1/stock/productos/X", ""},
+	} {
+		t.Run(caso.metodo, func(t *testing.T) {
+			var lector io.Reader
+			if caso.cuerpo != "" {
+				lector = strings.NewReader(caso.cuerpo)
+			}
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, httptest.NewRequest(caso.metodo, caso.ruta, lector))
+			exigirProblema(t, rec, http.StatusUnauthorized, handler.CodigoNoAutorizado)
+		})
 	}
 }
 

@@ -29,6 +29,9 @@ const maxCuerpo = 4 << 10 // 4 KiB
 type ServicioStock interface {
 	Reservar(ctx context.Context, sku string, cantidad int, clave string) (repository.Reserva, bool, error)
 	Stock(ctx context.Context, sku string) (repository.Stock, error)
+	CrearStock(ctx context.Context, sku string, disponible, minimo int) (repository.Stock, error)
+	ModificarStock(ctx context.Context, sku string, disponible, minimo int) (repository.Stock, error)
+	EliminarStock(ctx context.Context, sku string) error
 }
 
 // ServicioOrdenes es lo que el adaptador necesita de la capa de negocio para
@@ -78,6 +81,15 @@ func NuevoHandler(cfg Config) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("POST /api/v1/stock/reservas",
 		conAPIKey(cfg.APIKeys, http.HandlerFunc(h.reservar)))
+	// ABM de stock (HU-16). Las rutas cuelgan de /stock/productos y no de
+	// /stock/{sku} porque el gateway reenvía el prefijo /api/v1/stock/ completo:
+	// un POST a /api/v1/stock, sin barra, quedaría afuera.
+	mux.Handle("POST /api/v1/stock/productos",
+		conAPIKey(cfg.APIKeys, http.HandlerFunc(h.crearStock)))
+	mux.Handle("PUT /api/v1/stock/productos/{sku}",
+		conAPIKey(cfg.APIKeys, http.HandlerFunc(h.modificarStock)))
+	mux.Handle("DELETE /api/v1/stock/productos/{sku}",
+		conAPIKey(cfg.APIKeys, http.HandlerFunc(h.eliminarStock)))
 	if cfg.Ordenes != nil {
 		// Van antes de GET /api/v1/stock/{sku} en este archivo por claridad;
 		// el mux de Go 1.22 elige igual el patrón más específico, así que
@@ -201,6 +213,97 @@ func (h *handler) stock(w http.ResponseWriter, r *http.Request) {
 	escribirJSON(w, http.StatusOK, st)
 }
 
+// cuerpoStock es el cuerpo del alta y de la modificación de stock. Los enteros
+// quedan sin decodificar por lo mismo que en la reserva: con un int no se
+// distingue "falta" de "no es un entero", y un 1.5 o un "3" entre comillas
+// darían el mismo error que un JSON roto.
+type cuerpoStock struct {
+	SKU        string          `json:"sku"`
+	Disponible json.RawMessage `json:"disponible"`
+	Minimo     json.RawMessage `json:"minimo"`
+}
+
+// enteroNoNegativo lee uno de los campos crudos. Devuelve el valor, o el
+// detalle del problem+json si no sirve.
+func enteroNoNegativo(crudo json.RawMessage, campo string) (int, string) {
+	if len(crudo) == 0 {
+		return 0, "'" + campo + "' es obligatorio"
+	}
+	n, err := strconv.Atoi(string(crudo))
+	if err != nil || n < 0 {
+		return 0, "'" + campo + "' debe ser un entero mayor o igual a 0"
+	}
+	return n, ""
+}
+
+// leerCuerpoStock decodifica y valida el cuerpo del alta o de la modificación.
+// Con sku vacío no exige el campo 'sku': en la modificación el SKU viaja en la
+// ruta.
+func leerCuerpoStock(w http.ResponseWriter, r *http.Request, conSKU bool) (sku string, disponible, minimo int, ok bool) {
+	var cuerpo cuerpoStock
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCuerpo)).Decode(&cuerpo); err != nil {
+		escribirProblema(w, r, http.StatusBadRequest, CodigoParametroInvalido,
+			"el cuerpo tiene que ser un JSON con 'disponible' y 'minimo'")
+		return "", 0, 0, false
+	}
+	if conSKU {
+		if sku = strings.TrimSpace(cuerpo.SKU); sku == "" {
+			escribirProblema(w, r, http.StatusBadRequest, CodigoParametroInvalido, "'sku' es obligatorio")
+			return "", 0, 0, false
+		}
+	}
+	disponible, detalle := enteroNoNegativo(cuerpo.Disponible, "disponible")
+	if detalle != "" {
+		escribirProblema(w, r, http.StatusBadRequest, CodigoParametroInvalido, detalle)
+		return "", 0, 0, false
+	}
+	minimo, detalle = enteroNoNegativo(cuerpo.Minimo, "minimo")
+	if detalle != "" {
+		escribirProblema(w, r, http.StatusBadRequest, CodigoParametroInvalido, detalle)
+		return "", 0, 0, false
+	}
+	return sku, disponible, minimo, true
+}
+
+func (h *handler) crearStock(w http.ResponseWriter, r *http.Request) {
+	sku, disponible, minimo, ok := leerCuerpoStock(w, r, true)
+	if !ok {
+		return
+	}
+	st, err := h.svc.CrearStock(r.Context(), sku, disponible, minimo)
+	if err != nil {
+		h.escribirErrorDeNegocio(w, r, err, sku)
+		return
+	}
+	w.Header().Set("Location", "/api/v1/stock/"+st.SKU)
+	escribirJSON(w, http.StatusCreated, st)
+}
+
+func (h *handler) modificarStock(w http.ResponseWriter, r *http.Request) {
+	sku := strings.TrimSpace(r.PathValue("sku"))
+	// PUT reemplaza los dos campos editables: pedirlos siempre evita que una
+	// modificación parcial deje el mínimo en un valor que el cliente no eligió.
+	_, disponible, minimo, ok := leerCuerpoStock(w, r, false)
+	if !ok {
+		return
+	}
+	st, err := h.svc.ModificarStock(r.Context(), sku, disponible, minimo)
+	if err != nil {
+		h.escribirErrorDeNegocio(w, r, err, sku)
+		return
+	}
+	escribirJSON(w, http.StatusOK, st)
+}
+
+func (h *handler) eliminarStock(w http.ResponseWriter, r *http.Request) {
+	sku := strings.TrimSpace(r.PathValue("sku"))
+	if err := h.svc.EliminarStock(r.Context(), sku); err != nil {
+		h.escribirErrorDeNegocio(w, r, err, sku)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // escribirErrorDeNegocio es la única traducción de errores del servicio a HTTP.
 // Lo que no sea un error de negocio conocido se trata como falla de
 // infraestructura: 503, porque el cliente puede reintentar.
@@ -212,6 +315,10 @@ func (h *handler) escribirErrorDeNegocio(w http.ResponseWriter, r *http.Request,
 	case errors.Is(err, service.ErrProductoNoEncontrado):
 		escribirProblema(w, r, http.StatusNotFound, CodigoProductoNoEncontrado,
 			fmt.Sprintf("no hay stock registrado para el SKU '%s'", sku))
+	case errors.Is(err, service.ErrSKUYaExiste):
+		escribirProblema(w, r, http.StatusConflict, CodigoSKUYaExiste, err.Error())
+	case errors.Is(err, service.ErrStockEnUso):
+		escribirProblema(w, r, http.StatusConflict, CodigoStockEnUso, err.Error())
 	case errors.As(err, &insuficiente):
 		escribirProblema(w, r, http.StatusConflict, CodigoStockInsuficiente,
 			fmt.Sprintf("se pidieron %d unidades de '%s' y hay %d disponibles",

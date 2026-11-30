@@ -22,6 +22,7 @@ type repoFalso struct {
 	clavesOcultas int   // cuántas lecturas por clave mienten con ErrNoEncontrado
 	duplicada     bool  // InsertarReserva devuelve ErrClaveDuplicada
 	aplicadas     int   // veces que se descontó el stock
+	referenciado  bool  // BorrarStock devuelve ErrFilaReferenciada
 }
 
 func nuevoRepoFalso(sku string, disponible int) *repoFalso {
@@ -95,6 +96,159 @@ func (f *repoFalso) AplicarReserva(_ context.Context, _ repository.Tx, sku strin
 	f.stock[sku] = s
 	f.aplicadas++
 	return nil
+}
+
+func (f *repoFalso) InsertarStock(_ context.Context, sku string, disponible, minimo int) (repository.Stock, error) {
+	if f.errStock != nil {
+		return repository.Stock{}, f.errStock
+	}
+	if _, existe := f.stock[sku]; existe {
+		return repository.Stock{}, repository.ErrSKUDuplicado
+	}
+	s := repository.Stock{SKU: sku, Disponible: disponible, Minimo: minimo}
+	f.stock[sku] = s
+	return s, nil
+}
+
+func (f *repoFalso) ActualizarStock(_ context.Context, _ repository.Tx, sku string, disponible, minimo int) (repository.Stock, error) {
+	s, ok := f.stock[sku]
+	if !ok {
+		return repository.Stock{}, repository.ErrNoEncontrado
+	}
+	s.Disponible, s.Minimo = disponible, minimo
+	f.stock[sku] = s
+	return s, nil
+}
+
+func (f *repoFalso) BorrarStock(_ context.Context, _ repository.Tx, sku string) error {
+	if f.referenciado {
+		return repository.ErrFilaReferenciada
+	}
+	if _, ok := f.stock[sku]; !ok {
+		return repository.ErrNoEncontrado
+	}
+	delete(f.stock, sku)
+	return nil
+}
+
+// --- ABM de stock (HU-16) -----------------------------------------------------
+
+func TestCrearStockCaminoFeliz(t *testing.T) {
+	repo := nuevoRepoFalso("PAN-450W-MONO", 10)
+	svc := service.NuevoServicio(repo)
+
+	st, err := svc.CrearStock(context.Background(), " BAT-LFP-10KWH ", 7, 2)
+	if err != nil {
+		t.Fatalf("CrearStock devolvió error: %v", err)
+	}
+	if st.SKU != "BAT-LFP-10KWH" || st.Disponible != 7 || st.Minimo != 2 {
+		t.Errorf("stock = %+v", st)
+	}
+	if st.Reservado != 0 {
+		t.Errorf("un alta no puede nacer con unidades reservadas: %+v", st)
+	}
+}
+
+func TestCrearStockDeUnSKUQueYaExisteEsConflicto(t *testing.T) {
+	repo := nuevoRepoFalso("PAN-450W-MONO", 10)
+	svc := service.NuevoServicio(repo)
+
+	if _, err := svc.CrearStock(context.Background(), "PAN-450W-MONO", 1, 0); !errors.Is(err, service.ErrSKUYaExiste) {
+		t.Fatalf("err = %v, quiero ErrSKUYaExiste", err)
+	}
+	if repo.stock["PAN-450W-MONO"].Disponible != 10 {
+		t.Error("el alta rechazada no puede pisar el stock que ya había")
+	}
+}
+
+func TestCrearYModificarRechazanValoresNegativos(t *testing.T) {
+	svc := service.NuevoServicio(nuevoRepoFalso("PAN-450W-MONO", 10))
+	casos := map[string]func() error{
+		"alta sin SKU":              func() error { _, err := svc.CrearStock(context.Background(), "  ", 1, 0); return err },
+		"alta con disponible < 0":   func() error { _, err := svc.CrearStock(context.Background(), "X", -1, 0); return err },
+		"alta con mínimo < 0":       func() error { _, err := svc.CrearStock(context.Background(), "X", 1, -1); return err },
+		"modificación sin SKU":      func() error { _, err := svc.ModificarStock(context.Background(), "", 1, 0); return err },
+		"modificación con -1":       func() error { _, err := svc.ModificarStock(context.Background(), "PAN-450W-MONO", -1, 0); return err },
+		"eliminación sin SKU":       func() error { return svc.EliminarStock(context.Background(), " ") },
+	}
+	for nombre, caso := range casos {
+		t.Run(nombre, func(t *testing.T) {
+			if err := caso(); !errors.Is(err, service.ErrParametroInvalido) {
+				t.Errorf("err = %v, quiero ErrParametroInvalido", err)
+			}
+		})
+	}
+}
+
+// La modificación abre una transacción y bloquea la fila antes de escribir: es
+// lo que ordena un ABM contra una reserva simultánea (RN-13, ADR-004).
+func TestModificarStockAbreTransaccionYBloqueaLaFila(t *testing.T) {
+	repo := nuevoRepoFalso("PAN-450W-MONO", 10)
+	svc := service.NuevoServicio(repo)
+
+	st, err := svc.ModificarStock(context.Background(), "PAN-450W-MONO", 25, 5)
+	if err != nil {
+		t.Fatalf("ModificarStock devolvió error: %v", err)
+	}
+	if st.Disponible != 25 || st.Minimo != 5 {
+		t.Errorf("stock = %+v", st)
+	}
+	if repo.transacciones != 1 {
+		t.Errorf("transacciones = %d, quiero 1", repo.transacciones)
+	}
+}
+
+func TestModificarYEliminarUnSKUQueNoExisteEs404(t *testing.T) {
+	svc := service.NuevoServicio(nuevoRepoFalso("PAN-450W-MONO", 10))
+
+	if _, err := svc.ModificarStock(context.Background(), "NO-EXISTE", 1, 0); !errors.Is(err, service.ErrProductoNoEncontrado) {
+		t.Errorf("modificar: err = %v, quiero ErrProductoNoEncontrado", err)
+	}
+	if err := svc.EliminarStock(context.Background(), "NO-EXISTE"); !errors.Is(err, service.ErrProductoNoEncontrado) {
+		t.Errorf("eliminar: err = %v, quiero ErrProductoNoEncontrado", err)
+	}
+}
+
+func TestEliminarStockConUnidadesReservadasSeRechaza(t *testing.T) {
+	repo := nuevoRepoFalso("PAN-450W-MONO", 10)
+	svc := service.NuevoServicio(repo)
+	if _, _, err := svc.Reservar(context.Background(), "PAN-450W-MONO", 4, "clave-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.EliminarStock(context.Background(), "PAN-450W-MONO"); !errors.Is(err, service.ErrStockEnUso) {
+		t.Fatalf("err = %v, quiero ErrStockEnUso", err)
+	}
+	if _, sigue := repo.stock["PAN-450W-MONO"]; !sigue {
+		t.Error("la eliminación rechazada no puede haber borrado la fila")
+	}
+}
+
+// Si la base rechaza el borrado por la foreign key —quedan reservas u órdenes
+// históricas— el servicio devuelve el mismo error de negocio.
+func TestEliminarStockReferenciadoSeRechaza(t *testing.T) {
+	repo := nuevoRepoFalso("PAN-450W-MONO", 10)
+	repo.referenciado = true
+	svc := service.NuevoServicio(repo)
+
+	if err := svc.EliminarStock(context.Background(), "PAN-450W-MONO"); !errors.Is(err, service.ErrStockEnUso) {
+		t.Fatalf("err = %v, quiero ErrStockEnUso", err)
+	}
+}
+
+func TestEliminarStockSinReservasLoBorra(t *testing.T) {
+	repo := nuevoRepoFalso("PAN-450W-MONO", 10)
+	svc := service.NuevoServicio(repo)
+
+	if err := svc.EliminarStock(context.Background(), "PAN-450W-MONO"); err != nil {
+		t.Fatalf("EliminarStock devolvió error: %v", err)
+	}
+	if _, sigue := repo.stock["PAN-450W-MONO"]; sigue {
+		t.Error("la fila tenía que quedar borrada")
+	}
+	if repo.transacciones != 1 {
+		t.Errorf("transacciones = %d, quiero 1", repo.transacciones)
+	}
 }
 
 func TestReservarCaminoFeliz(t *testing.T) {
