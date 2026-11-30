@@ -153,7 +153,8 @@ Cada dato tiene **un único dueño**. Ningún servicio lee la base de otro.
 | Dato | Dueño | Dónde vive | Quién más lo ve |
 |---|---|---|---|
 | Proveedores (`proveedores`) | `proveedores-service` | PostgreSQL | Nadie directamente; se exponen por la API |
-| Productos (`productos`) | `proveedores-service` | PostgreSQL | Los de proveedores externos llegan por el evento `ListaPreciosActualizada` ([ADR-014](adr/ADR-014-tres-servicios-sin-catalogo.md)) |
+| Productos (`productos`) | `proveedores-service` | PostgreSQL | Los de proveedores externos llegan por el evento `ListaPreciosActualizada` ([ADR-014](adr/ADR-014-tres-servicios-sin-catalogo.md)); los que se dan de alta a mano, por el mismo evento desde el ABM ([ADR-015](adr/ADR-015-abm-catalogo.md)) |
+| Catálogo declarado a mano (`catalogo_cambios`) | `import-service` | MongoDB | Un documento por operación del ABM, con el evento embebido (outbox) y el estado que quedó ([ADR-015](adr/ADR-015-abm-catalogo.md)) |
 | Ofertas (`ofertas`: precio, descuento, flete, stock del proveedor) | `proveedores-service` | PostgreSQL | Nadie directamente |
 | Existencias propias, reservas, órdenes de reposición y avisos de FAV recibidos | `stock-service` | PostgreSQL (base `stock`) | — |
 | Importaciones: respuesta cruda del proveedor, catálogo traducido vigente y eventos a publicar | `import-service` | MongoDB | Nadie directamente; los cambios salen por el evento |
@@ -295,6 +296,8 @@ Detalle y límites en [ADR-011](adr/ADR-011-observabilidad.md).
 | D11 | Observabilidad | [ADR-011](adr/ADR-011-observabilidad.md) | aceptado e implementado: logs, trazas, métricas, tablero, objetivo de servicio y alertas |
 | D12 | Balanceo de carga | [ADR-012](adr/ADR-012-balanceo-de-carga.md) | aceptado e implementado: 20 de 20 requests en `200` con una réplica caída |
 | D13 | Capacidad y costos | [ADR-013](adr/ADR-013-capacidad-y-costos.md) | aceptado e implementado: test de carga (1 200 req/s sostenidas) y la opción A desplegada en <http://20.226.84.78/> |
+| D2·D3 | ABM del catálogo (quién escribe y por dónde) | [ADR-015](adr/ADR-015-abm-catalogo.md) | aceptado e implementado (30/11): el ABM escribe MongoDB y avisa por la cola; `proveedores-service` lo aplica, invalida la caché y reindexa |
+| D2·D4 | ABM de stock | [ADR-016](adr/ADR-016-abm-stock.md) | aceptado e implementado (30/11): sincrónico y sin evento, con bloqueo de fila en la modificación |
 
 **Bonus:** el grupo no toma ninguno (anunciado en la Entrega 2, consigna sección 7).
 

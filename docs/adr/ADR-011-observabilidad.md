@@ -1,6 +1,6 @@
 # ADR-011 — Observabilidad (D11)
 
-- **Estado:** aceptado e implementado: logs y trazas (Entrega 2); métricas, tablero, objetivo de servicio y alertas (06/11)
+- **Estado:** aceptado e implementado: logs y trazas (Entrega 2); métricas, tablero, objetivo de servicio y alertas (06/11); el `request_id` compartido por los cuatro servicios y por la cola (30/11)
 - **Fecha:** 2026-10-22
 - **Entrega:** 2 (23/10) — primera versión, como pide la consigna 6.3. Versión completa el 06/11 (Entrega 3).
 - **Decisión de la consigna:** D11. Estrategia de logs, métricas, trazas y tableros, junto con el objetivo de servicio y los criterios de alerta.
@@ -25,10 +25,13 @@ El sistema son dos procesos Go (`api-gateway` y dos réplicas de `proveedores-se
 
 **La opción 2.** En el código:
 
-- `pkg/observabilidad/logger.go` — `NuevoLogger` envuelve el handler JSON de `log/slog` y agrega `trace_id` y `span_id` leyendo el span del `context.Context`. La correlación vive en el handler, no en cada llamada: por eso un servicio la adopta cambiando una línea.
+- `pkg/observabilidad/logger.go` — `NuevoLogger` envuelve el handler JSON de `log/slog` y agrega `request_id`, `trace_id` y `span_id` leyendo el `context.Context`. La correlación vive en el handler, no en cada llamada: por eso un servicio la adopta cambiando una línea, y por eso también quedan correlacionadas las líneas de un consumidor de eventos o de un ciclo de fondo, donde no hay ninguna request de la que colgar un atributo. La contracara es que solo aparece en los métodos que reciben contexto (`InfoContext`, `ErrorContext`, `LogAttrs`): `log.Info(...)` emite la línea sin ids.
+- `pkg/observabilidad/correlacion.go` — el `X-Request-ID` completo en un solo lugar: el nombre del header, el contexto (`ConRequestID` / `RequestIDDe`), el generador (16 bytes al azar en hexadecimal), la validación de lo que viene de afuera (ASCII imprimible, hasta 128 caracteres) y `TransporteConRequestID`, un `http.RoundTripper` que agrega el header a toda llamada saliente. Va en el transporte y no en cada cliente porque así ninguna llamada se puede olvidar de propagarlo: es, para el id, lo que `otelhttp` hace con el `traceparent`.
 - `pkg/observabilidad/trazas.go` — `IniciarTrazas` deja el propagador W3C y el exportador OTLP/HTTP. **Sin `OTEL_EXPORTER_OTLP_ENDPOINT` es no-op**, así los binarios arrancan y los tests corren sin Jaeger.
 - `jaegertracing/all-in-one` en el compose: colector y visor en un contenedor, OTLP en 4318, UI en 16686.
-- **Dos identificadores, con públicos distintos.** `X-Request-ID` es para quien nos consume: el gateway lo genera si no viene y lo devuelve siempre, también en los errores. `trace_id` es para nosotros. Las dos líneas de log de una misma request, una por servicio, traen los dos.
+- **Dos identificadores, con públicos distintos.** `X-Request-ID` es para quien nos consume: el gateway lo genera si no viene y lo devuelve siempre, también en los errores. `trace_id` es para nosotros. Las líneas de log de una misma comunicación, una por servicio, traen los dos.
+- **El id cruza los cuatro servicios y también la cola.** Por HTTP va en el header, que el gateway setea hacia el upstream y que los clientes de `stock-service` (hacia `proveedores-service` y hacia FAV), de `import-service` (hacia FAV) y de `proveedores-service` (hacia Meilisearch) propagan con `TransporteConRequestID`. Por RabbitMQ va en el campo `request_id` del sobre ([`docs/contracts/eventos.md`](../contracts/eventos.md)): el consumidor lo lee y lo pone en el contexto antes de abrir su span, así las líneas `evento aplicado` y las de la cola de fallidos se encuentran con el mismo valor que la request que originó el cambio. A diferencia del `traceparent`, **no cambia en cada salto**: es el que puede copiar y pegar una persona.
+- **Los trabajos de fondo se identifican solos.** El ciclo de reposición y el de pedidos de `stock-service`, y los de sincronización y outbox de `import-service`, generan un id nuevo por vuelta. Sin eso, las llamadas que salen de una vuelta no se podrían atar a la línea que las originó.
 - **Las rutas de salud no se trazan** (`otelhttp.WithFilter` en el servicio): las golpean cada 5 segundos y taparían las trazas que cuentan un flujo.
 
 Detalle operativo y guion de la demo en [`docs/observabilidad/README.md`](../observabilidad/README.md).

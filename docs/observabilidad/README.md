@@ -3,6 +3,16 @@
 Qué está instrumentado, cómo se reproduce la traza del flujo principal en la demo
 y qué se tiene que ver en cada paso.
 
+Dos recorridos distintos y conviene no mezclarlos:
+
+- **El flujo de lectura** (gateway → `proveedores-service` → PostgreSQL), que es
+  el de la captura de abajo: cuatro spans y dos líneas de log.
+- **El flujo de escritura del ABM** (gateway → `import-service` → RabbitMQ →
+  `proveedores-service` → Redis y Meilisearch), que cruza **cuatro servicios y la
+  cola**. Ese es el que recorre
+  [`scripts/demo-final.sh`](../../scripts/demo-final.sh) y el que se narra en
+  [`DEMO-FINAL.md`](../DEMO-FINAL.md).
+
 ## La traza del flujo principal
 
 Una request por el gateway produce **una sola traza** con cuatro spans anidados:
@@ -22,6 +32,49 @@ apuntando a Jaeger (`http://jaeger:4318`) en los dos servicios.
 El `X-Request-ID` viaja en paralelo al `traceparent`: el gateway lo genera si no
 viene, lo devuelve al cliente y se lo pasa al servicio. Es lo que le permite a
 quien consume la capacidad encontrar su request sin tener acceso a Jaeger.
+
+## El flujo del ABM: cuatro servicios y la cola
+
+Una escritura del catálogo deja líneas con el **mismo `request_id`** en cuatro
+contenedores. Dónde se agrega el id en cada salto:
+
+| Salto | Cómo viaja |
+|---|---|
+| cliente → `api-gateway` | header `X-Request-ID`; si falta o no es válido, el gateway genera 32 hexadecimales |
+| `api-gateway` → `import-service` | el gateway setea el header hacia el upstream y borra el eco de la respuesta |
+| `import-service` → RabbitMQ | campo `request_id` del **sobre** del evento ([`contracts/eventos.md`](../contracts/eventos.md)) |
+| RabbitMQ → `proveedores-service` | el consumidor lee `sobre.RequestID` y lo pone en el contexto **antes** de abrir su span |
+| `proveedores-service` → Meilisearch | `observabilidad.TransporteConRequestID` en el cliente HTTP |
+| `stock-service` → `proveedores-service` y → FAV | ídem |
+| ciclos de fondo (reposición, pedidos, sincronización, outbox) | cada vuelta se genera su propio id: no nace de una request |
+
+Buscar las líneas de los cuatro servicios con un solo valor:
+
+```bash
+docker compose logs | grep "<X-Request-Id>"
+```
+
+Y las que importan del flujo del ABM:
+
+```bash
+docker compose logs | grep "<X-Request-Id>" |
+  grep -E '"msg":"request"|cambio de catálogo publicado|evento aplicado'
+```
+
+- `"msg":"request"` del **gateway**: la escritura entrando al sistema.
+- `cambio de catálogo publicado` de **`import-service`**: el evento salió, con su
+  `evento_id` y su `secuencia`.
+- `evento aplicado` de **`proveedores-service`**: el consumidor lo aplicó, con la
+  cantidad de SKU tocados. Antes del 30/11 esta línea salía **sin** `request_id`:
+  el id llegaba en el sobre y nadie lo leía.
+
+Si hay que seguir un evento en particular en lugar de una request, se busca por
+`evento_id`, que aparece tanto del lado que publica como del que consume.
+
+El `trace_id` de esas mismas líneas, pegado en Jaeger
+(`http://localhost:16686/trace/<trace_id>`), muestra la traza completa: el span
+del consumidor cuelga del span del que publicó, porque el sobre también lleva el
+`traceparent`.
 
 ## Reproducirla (paso 5 de la demo)
 

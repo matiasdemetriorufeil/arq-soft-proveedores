@@ -150,6 +150,34 @@ para una persona y puede cambiar sin cambiar de versión.
 Los errores del servicio **pasan por el gateway tal cual**: el gateway no los
 reinterpreta ni cambia el cuerpo.
 
+### Códigos de las operaciones internas
+
+No son parte de la capacidad publicada: los devuelven las operaciones de
+administración (el ABM de stock y el de catálogo) y las de reserva y
+reposición. Están acá porque el campo `type` del `problem+json` apunta a este
+documento, así que cada `code` necesita su ancla.
+
+| `code` | Status | Lo devuelve | Cuándo | ¿Reintentar? |
+|---|---|---|---|---|
+| <a id="STOCK_INSUFICIENTE"></a>`STOCK_INSUFICIENTE` | 409 | `stock-service` | La reserva pide más unidades que las disponibles. | No hasta que haya stock. |
+| <a id="SKU_YA_EXISTE"></a>`SKU_YA_EXISTE` | 409 | `stock-service` | El alta de stock apunta a un SKU que ya tiene stock; para cambiarlo va un `PUT`. | No. |
+| <a id="STOCK_EN_USO"></a>`STOCK_EN_USO` | 409 | `stock-service` | La baja de stock encontró unidades reservadas, o reservas y órdenes que referencian el SKU. | No hasta liberar lo que lo referencia. |
+| <a id="ORDEN_NO_ENCONTRADA"></a>`ORDEN_NO_ENCONTRADA` | 404 | `stock-service` | La orden de reposición no existe. | No. |
+| <a id="TRANSICION_INVALIDA"></a>`TRANSICION_INVALIDA` | 409 | `stock-service` | El estado pedido no sale del estado actual de la orden (RN-15). | No. |
+| <a id="PEDIDO_RECHAZADO"></a>`PEDIDO_RECHAZADO` | 409 | `stock-service` | FAV rechazó el pedido y no se arregla repitiéndolo. | No. |
+| <a id="PROVEEDOR_NO_DISPONIBLE"></a>`PROVEEDOR_NO_DISPONIBLE` | 503 | `stock-service` | FAV no respondió; el pedido queda pendiente de envío. | **Sí.** |
+| <a id="FIRMA_INVALIDA"></a>`FIRMA_INVALIDA` | 401 | `stock-service` | La firma HMAC del webhook de FAV no verifica. Es 401 a propósito, para que FAV **no** reintente. | No. |
+| <a id="AVISO_INVALIDO"></a>`AVISO_INVALIDO` | 400 | `stock-service` | El cuerpo del webhook de FAV no cumple su contrato. | No. |
+| <a id="PROVEEDOR_NO_ENCONTRADO"></a>`PROVEEDOR_NO_ENCONTRADO` | 404 | `import-service` | El ABM no conoce ese proveedor, o está dado de baja. | No. |
+| <a id="PROVEEDOR_YA_EXISTE"></a>`PROVEEDOR_YA_EXISTE` | 409 | `import-service` | El alta apunta a un código de proveedor que ya está dado de alta. | No. |
+| <a id="PROVEEDOR_EN_USO"></a>`PROVEEDOR_EN_USO` | 409 | `import-service` | El nombre o el CUIT ya los usa otro proveedor (en PostgreSQL son `UNIQUE`). | No. |
+| <a id="PROVEEDOR_GESTIONADO"></a>`PROVEEDOR_GESTIONADO` | 409 | `import-service` | Se intentó editar a mano un catálogo que gobierna otro proceso: hoy, el de FAV, que escribe la importación ([ADR-015](../adr/ADR-015-abm-catalogo.md)). | No. |
+
+Las escrituras del ABM de catálogo responden **`202`**, no `200`: el cambio queda
+guardado y el evento publicado, pero verlo en el ranking, en la caché y en el
+índice depende de que `proveedores-service` aplique el evento, que es asíncrono.
+El cuerpo trae `evento_id` y `secuencia` para poder seguirlo.
+
 ### Cómo recomendamos que consuman
 
 - **Timeout propio mayor a 3 s.** El gateway corta a la réplica a los 3 s y

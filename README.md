@@ -42,7 +42,10 @@ consumidor ──► api-gateway ──► proveedores-service (2 réplicas) ─
 
 ## Estado del proyecto
 
-Entrega 3 cerrada (10/11/2026). Lo que existe y lo que falta, sin mezclarlos:
+Entrega 3 cerrada (10/11/2026); los tres faltantes que marcó la cátedra en la
+presentación grupal del 13/11, cerrados el 30/11 para el final individual del
+4/12 ([`DEMO-FINAL.md`](docs/DEMO-FINAL.md)). Lo que existe y lo que falta, sin
+mezclarlos:
 
 | Componente | Estado |
 |---|---|
@@ -57,6 +60,9 @@ Entrega 3 cerrada (10/11/2026). Lo que existe y lo que falta, sin mezclarlos:
 | `stock-service`: reserva sin sobreventa, reposición automática y pedidos a FAV con `Idempotency-Key` | ✅ implementado ([ADR-004](docs/adr/ADR-004-consistencia-y-concurrencia.md), [ADR-009](docs/adr/ADR-009-consumo-proveedor.md)) |
 | Cierre automático de un pedido a FAV | ✅ por **consulta de estado** cada 15 min: su contrato 1.3.0 la repuso el 11/11. El **webhook** sigue sin existir de su lado, así que nuestro receptor queda sin uso ([ADR-009](docs/adr/ADR-009-consumo-proveedor.md)) |
 | `catalog-service` | ✖ fuera de alcance ([ADR-014](docs/adr/ADR-014-tres-servicios-sin-catalogo.md), a validar) |
+| **ABM de proveedores y productos**: escribe en MongoDB y cada alta, baja y modificación viaja por RabbitMQ hasta el ranking, la caché y el índice | ✅ implementado ([ADR-015](docs/adr/ADR-015-abm-catalogo.md)) |
+| **ABM de stock**: alta, modificación y baja por API, con bloqueo de fila y sin tocar lo reservado | ✅ implementado ([ADR-016](docs/adr/ADR-016-abm-stock.md)) |
+| **Un mismo `request_id` en los cuatro servicios**, por HTTP y por la cola | ✅ implementado ([ADR-011](docs/adr/ADR-011-observabilidad.md)) |
 | Login JWT y límite de tráfico (`429`) en el gateway | ✅ implementado (contrato 1.1.0) |
 | Frontend web (login → buscar → ranking → reservar), embebido en el gateway | ✅ implementado |
 | Métricas Prometheus, tablero Grafana y tres alertas | ✅ implementado ([ADR-011](docs/adr/ADR-011-observabilidad.md)) |

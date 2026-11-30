@@ -11,7 +11,14 @@ paquete**: así las colas se declaran con los mismos argumentos de los dos lados
 
 | Evento | Publica | Consume | Estado |
 |---|---|---|---|
-| [`ListaPreciosActualizada`](#listapreciosactualizada-v1) v1 | `import-service` | `proveedores-service` | implementado |
+| [`ListaPreciosActualizada`](#listapreciosactualizada-v1) v1 | `import-service` (la importación de FAV **y** el ABM de catálogo) | `proveedores-service` | implementado |
+
+El mismo evento tiene **dos productores, los dos en `import-service`**: la
+sincronización con FAV y el ABM de proveedores y productos
+([ADR-015](../adr/ADR-015-abm-catalogo.md)). Se distinguen por `motivo`. Es a
+propósito: el consumidor no tiene que saber si el cambio lo trajo una
+sincronización automática o una persona por la API, y así la cola es el único
+camino por el que se escribe el catálogo.
 
 **`StockBajoMinimo` se retiró** (06/11). Estaba propuesto para que `stock-service`
 se avisara a sí mismo que un producto cayó bajo el mínimo. Al implementar HU-14 la
@@ -32,6 +39,7 @@ Todo evento va dentro del mismo sobre JSON:
 | `version` | entero ≥ 1 | Versión del formato de `datos`. Un cambio incompatible sube la versión. |
 | `ocurrido_en` | fecha RFC 3339 en UTC | Cuándo pasó. |
 | `traceparent` | texto W3C (opcional) | Para que el consumidor continúe la misma traza en Jaeger. |
+| `request_id` | texto (opcional) | **Correlacionar los logs.** Es el `X-Request-ID` de la request que originó el evento; el consumidor lo pone en sus líneas de log, así un solo valor encuentra la del gateway, la del que publicó y la del que consumió ([ADR-011](../adr/ADR-011-observabilidad.md)). Va vacío cuando el evento nace de un ciclo de fondo que no se identificó. A diferencia del `traceparent`, no cambia en cada salto. |
 | `datos` | objeto | Lo propio de cada evento. |
 
 Propiedades del mensaje AMQP: `content_type: application/json`, `delivery_mode: 2`
@@ -85,20 +93,23 @@ Dos consecuencias para operar:
 
 ## `ListaPreciosActualizada` v1
 
-Lo publica `import-service` cuando cambian las ofertas de un proveedor externo
-(hoy, FAV). Trae **solo lo que cambió** respecto del evento anterior del mismo
+Lo publica `import-service` cuando cambian las ofertas de un proveedor: porque
+cambió el catálogo de un proveedor externo (hoy, FAV) o porque alguien usó el
+ABM. Trae **solo lo que cambió** respecto del evento anterior del mismo
 proveedor, salvo cuando `completa` es `true`.
 
 | Campo de `datos` | Tipo | Qué es |
 |---|---|---|
-| `proveedor` | `{id, codigo, nombre}` | El proveedor dueño de las ofertas. FAV es el `id` 11 (lo crea la migración `003_proveedor_fav.sql` de `proveedores-service`). |
-| `importacion_id` | texto | Id de la importación en MongoDB, para rastrear de dónde salió. |
+| `proveedor` | `{id, codigo, nombre, cuit?}` | El proveedor dueño de las ofertas. FAV es el `id` 11 (lo crea la migración `003_proveedor_fav.sql` de `proveedores-service`). Con `nombre` o `cuit`, el consumidor da de alta la fila del proveedor si no existe: es lo que permite que el ABM cree proveedores, que antes solo entraban por las migraciones. Los que crea el ABM se numeran desde 1000. |
+| `importacion_id` | texto | Id de la importación en MongoDB, para rastrear de dónde salió. Va vacío en los eventos del ABM, que no nacen de una importación. |
 | `secuencia` | entero | Crece con cada evento del mismo proveedor (1, 2, 3…). |
-| `motivo` | `sincronizacion` o `catalogo_vencido` | `catalogo_vencido`: el proveedor lleva más de 24 h sin poder sincronizarse y se retiran todas sus ofertas ([ADR-009](../adr/ADR-009-consumo-proveedor.md)). |
+| `motivo` | `sincronizacion`, `catalogo_vencido` o `abm` | `catalogo_vencido`: el proveedor lleva más de 24 h sin poder sincronizarse y se retiran todas sus ofertas ([ADR-009](../adr/ADR-009-consumo-proveedor.md)). `abm`: lo pidió una persona por la API del catálogo ([ADR-015](../adr/ADR-015-abm-catalogo.md)). |
 | `completa` | booleano | `true`: `ofertas` es el catálogo entero de ese proveedor y hay que borrar las suyas que no vengan en la lista. Pasa en la primera sincronización y después de un vencimiento. |
 | `productos` | lista | Productos nuevos o con nombre, categoría o unidad cambiados. Mismas columnas que la tabla `productos`. |
 | `ofertas` | lista | Ofertas nuevas o modificadas (o todas, si `completa`). Mismas columnas que la tabla `ofertas`, sin `proveedor_id`, que va en `proveedor.id`. |
 | `bajas` | lista de SKU | Ofertas de este proveedor que hay que borrar. Nunca es `null`: si no hay, va `[]`. |
+| `borrar_productos_sin_ofertas` | booleano (opcional) | Después de aplicar las bajas, borrar los productos tocados que hayan quedado **sin ninguna oferta de ningún proveedor**. Lo manda el ABM: una baja tiene que verse desaparecer del ranking y del índice. La importación de FAV **no** lo manda, porque ahí un producto sin ofertas sigue siendo parte del catálogo y vuelve en cuanto el proveedor lo repone. Quién decide es el consumidor y no el que publica: "no le queda ninguna oferta" depende de todos los proveedores. |
+| `proveedor_baja` | booleano (opcional) | Retirar al proveedor: se borran todas sus ofertas, los productos que quedaron sin ninguna, su fila de `secuencias_proveedor` y su fila de `proveedores`. Va junto con `completa: true` y sin `ofertas`; un evento de baja **con** ofertas se rechaza. |
 
 Ejemplo (segunda sincronización: cambió un precio, entró una variante y salió otra):
 
@@ -126,6 +137,67 @@ Ejemplo (segunda sincronización: cambió un precio, entró una variante y sali�
   }
 }
 ```
+
+### Ejemplos del ABM
+
+Modificar el precio de un producto (`PUT /api/v1/catalogo/proveedores/andes/productos/PAN-450W-MONO`):
+
+```json
+{
+  "proveedor": {"id": 1000, "codigo": "andes", "nombre": "Andes Solar SRL", "cuit": "30-71234567-9"},
+  "secuencia": 4,
+  "motivo": "abm",
+  "completa": false,
+  "productos": [
+    {"sku": "PAN-450W-MONO", "nombre": "Panel 450W monocristalino", "categoria": "paneles", "unidad": "unidad"}
+  ],
+  "ofertas": [
+    {"producto_sku": "PAN-450W-MONO", "precio_unitario": 95000, "descuento_pct": 5, "cantidad_minima_descuento": 10, "flete": 0, "stock_disponible": 40}
+  ],
+  "bajas": []
+}
+```
+
+Dar de baja ese producto del catálogo del proveedor:
+
+```json
+{
+  "proveedor": {"id": 1000, "codigo": "andes", "nombre": "Andes Solar SRL", "cuit": "30-71234567-9"},
+  "secuencia": 5,
+  "motivo": "abm",
+  "completa": false,
+  "productos": [],
+  "ofertas": [],
+  "bajas": ["PAN-450W-MONO"],
+  "borrar_productos_sin_ofertas": true
+}
+```
+
+Dar de baja al proveedor entero:
+
+```json
+{
+  "proveedor": {"id": 1000, "codigo": "andes", "nombre": "Andes Solar SRL", "cuit": "30-71234567-9"},
+  "secuencia": 6,
+  "motivo": "abm",
+  "completa": true,
+  "productos": [],
+  "ofertas": [],
+  "bajas": [],
+  "proveedor_baja": true,
+  "borrar_productos_sin_ofertas": true
+}
+```
+
+### Qué se reintenta y qué va directo a la cola de fallidos
+
+| Caso | Qué hace el consumidor |
+|---|---|
+| Sobre ilegible, tipo o versión desconocidos, datos que no se pueden leer | **DLQ sin reintento.** No mejora con el tiempo. |
+| Datos fuera de rango (precio negativo, descuento > 100, SKU vacío, baja de proveedor con ofertas) | **DLQ sin reintento.** |
+| La base rechaza el cambio por una restricción: nombre o CUIT repetidos (`23505`), una referencia que no existe (`23503`), un `CHECK` (`23514`) | **DLQ sin reintento.** Es un evento mal armado, no una falla transitoria; reintentarlo tres veces no lo arregla y, mientras tanto, la cola no avanza (prefetch 1). |
+| PostgreSQL no responde, o cualquier otro error | **Se reintenta**: `Nack` con reencole, esperando `intento × 5 s`, y a la tercera entrega fallida va a la DLQ. |
+| Duplicado (`evento_id` ya procesado) o secuencia menor o igual a la última aplicada | **`Ack` sin aplicar nada.** |
 
 ### Cómo traduce import-service a FAV
 

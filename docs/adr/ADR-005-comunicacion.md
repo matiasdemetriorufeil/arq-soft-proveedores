@@ -49,7 +49,17 @@ Código: [`proxy.go`](../../services/api-gateway/internal/gateway/proxy.go), [`b
 
 | Evento | Publica | Consume | Efecto |
 |---|---|---|---|
-| `ListaPreciosActualizada` | `import-service` | `proveedores-service` | Actualiza las ofertas de ese proveedor, invalida la caché ([ADR-007](ADR-007-cache.md)) y reindexa ([ADR-006](ADR-006-busqueda.md)). |
+| `ListaPreciosActualizada` | `import-service`: la sincronización con FAV **y** el ABM de catálogo ([ADR-015](ADR-015-abm-catalogo.md)) | `proveedores-service` | Actualiza las ofertas de ese proveedor, invalida la caché ([ADR-007](ADR-007-cache.md)) y reindexa ([ADR-006](ADR-006-busqueda.md)). |
+
+**El evento tiene dos productores desde el ABM** (30/11), los dos en
+`import-service` y distinguidos por `motivo`: la sincronización automática y la
+escritura por API. Es la razón por la que la cola no es decoración acá y sí lo
+habría sido en `StockBajoMinimo`: el que escribe (`import-service`, sobre
+MongoDB) y el que aplica (`proveedores-service`, sobre PostgreSQL, Redis y
+Meilisearch) son servicios distintos con bases distintas, y la cola es el único
+camino entre los dos. El ABM de stock, en cambio, **no** publica evento, por el
+mismo criterio que se aplicó acá: no hay ninguna vista derivada en otro servicio
+([ADR-016](ADR-016-abm-stock.md)).
 
 **`StockBajoMinimo` se retiró al implementar HU-14** (06/11). La idea era que
 `stock-service` publicara que un producto cayó bajo el mínimo y un worker del
