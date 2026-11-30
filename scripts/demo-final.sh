@@ -17,19 +17,25 @@
 set -euo pipefail
 
 CLAVE="${CLAVE:-}"
-BASE="${BASE:-http://localhost:${PUERTO_GATEWAY:-8080}}"
+BASE="${BASE:-}"
 REQ="${REQ:-demo-final-$(date +%H%M%S)}"
 SKU="${SKU:-PAN-450W-MONO}"
 PROVEEDOR="${PROVEEDOR:-demo-solar}"
 SKU_STOCK="${SKU_STOCK:-DEMO-ABM-STOCK}"
 
-# La clave sale de .env si no vino por variable: es la misma que usa el compose.
-if [[ -z "$CLAVE" && -f .env ]]; then
-  CLAVE="$(grep -E '^API_KEYS=' .env | head -1 | cut -d= -f2- | cut -d, -f1)"
+# La clave y el puerto salen de .env si no vinieron por variable: son los mismos
+# que usa el compose.
+desde_env() { [[ -f .env ]] && grep -E "^$1=" .env | head -1 | cut -d= -f2-; }
+if [[ -z "$CLAVE" ]]; then
+  CLAVE="$(desde_env API_KEYS | cut -d, -f1)"
 fi
 if [[ -z "$CLAVE" ]]; then
   echo "Falta la API key: exportá CLAVE=... o dejá API_KEYS en .env" >&2
   exit 1
+fi
+if [[ -z "$BASE" ]]; then
+  BASE="http://localhost:$(desde_env PUERTO_GATEWAY)"
+  [[ "$BASE" == "http://localhost:" ]] && BASE="http://localhost:8080"
 fi
 
 # --- utilidades ---------------------------------------------------------------
@@ -97,7 +103,11 @@ pedir GET "/api/v1/productos/buscar?q=panel&tamanio=3"
 
 titulo "1.3 · La caché quedó invalidada (Redis)"
 nota "La clave se borra al aplicar el evento; el TTL de 60 s es la red (ADR-007)."
-docker compose exec -T redis redis-cli EXISTS "ofertas:v1:$SKU" |
+# redis-server corre con --requirepass, así que redis-cli necesita la clave; la
+# toma de la variable del propio contenedor para no pasarla por la línea de
+# comandos.
+docker compose exec -T redis sh -c \
+  "redis-cli -a \"\$REDIS_PASSWORD\" --no-auth-warning EXISTS 'ofertas:v1:$SKU'" |
   sed 's/^0$/0  (no está: se invalidó)/; s/^1$/1  (está: la repobló una consulta posterior)/'
 
 titulo "1.4 · Modificación del producto (PUT .../productos/{sku})"
