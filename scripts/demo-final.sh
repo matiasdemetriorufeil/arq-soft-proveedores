@@ -62,10 +62,21 @@ json() { grep -o "\"$1\":[^,}]*" | head -1 | cut -d: -f2- | tr -d '" '; }
 # consumidor es inmediato, pero el indexador drena cada 2 s (ADR-006).
 esperar_consumidor() { sleep "${ESPERA:-4}"; }
 
+# clave_en_cache dice si las ofertas del SKU están en Redis. redis-server corre
+# con --requirepass, así que redis-cli necesita la clave; la toma de la variable
+# del propio contenedor para no pasarla por la línea de comandos.
+clave_en_cache() {
+  docker compose exec -T redis sh -c \
+    "redis-cli -a \"\$REDIS_PASSWORD\" --no-auth-warning EXISTS 'ofertas:v1:$SKU'" |
+    sed 's/^0$/    ofertas:v1:'"$SKU"' → 0  (no está)/; s/^1$/    ofertas:v1:'"$SKU"' → 1  (está en caché)/'
+}
+
 titulo "0 · Punto de partida"
 nota "id de correlación: $REQ"
 nota "ranking de $SKU antes de tocar nada:"
 pedir GET "/api/v1/proveedores/recomendados?producto=$SKU&cantidad=10&limite=5"
+nota "Esa consulta dejó las ofertas del SKU en la caché:"
+clave_en_cache
 
 # --- 1. ABM de proveedores y productos ----------------------------------------
 
@@ -93,22 +104,21 @@ EVENTO="$(printf '%s' "$ALTA" | json evento_id)"
 nota "evento_id: ${EVENTO:-(ninguno)}"
 esperar_consumidor
 
-titulo "1.1 · El cambio se ve en el ranking"
+titulo "1.1 · La caché quedó invalidada (Redis)"
+nota "Esto va ANTES de volver a leer el ranking: si se consultara primero, la"
+nota "clave ya estaría repoblada y no se vería la invalidación. El TTL de 60 s"
+nota "es solo la red de seguridad; lo que la saca es el evento (ADR-007)."
+clave_en_cache
+
+titulo "1.2 · El cambio se ve en el ranking"
 nota "El precio de 1 peso hace que Demo Solar SRL quede primero."
 pedir GET "/api/v1/proveedores/recomendados?producto=$SKU&cantidad=10&limite=5"
+nota "Y esa consulta volvió a poblar la caché:"
+clave_en_cache
 
-titulo "1.2 · El cambio se ve en el índice (Meilisearch)"
+titulo "1.3 · El cambio se ve en el índice (Meilisearch)"
 nota "proveedores incluye a Demo Solar SRL y precio_min baja a 1."
 pedir GET "/api/v1/productos/buscar?q=panel&tamanio=3"
-
-titulo "1.3 · La caché quedó invalidada (Redis)"
-nota "La clave se borra al aplicar el evento; el TTL de 60 s es la red (ADR-007)."
-# redis-server corre con --requirepass, así que redis-cli necesita la clave; la
-# toma de la variable del propio contenedor para no pasarla por la línea de
-# comandos.
-docker compose exec -T redis sh -c \
-  "redis-cli -a \"\$REDIS_PASSWORD\" --no-auth-warning EXISTS 'ofertas:v1:$SKU'" |
-  sed 's/^0$/0  (no está: se invalidó)/; s/^1$/1  (está: la repobló una consulta posterior)/'
 
 titulo "1.4 · Modificación del producto (PUT .../productos/{sku})"
 pedir PUT "/api/v1/catalogo/proveedores/$PROVEEDOR/productos/$SKU" "$(cat <<JSON

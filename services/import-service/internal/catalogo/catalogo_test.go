@@ -114,6 +114,19 @@ func (p *publicadorFalso) Publicar(_ context.Context, clave string, s mensajeria
 	return nil
 }
 
+// publicadorQueCuelga simula el broker caído: el publicador real espera la
+// confirmación hasta su propio timeout, que es más largo que el del gateway.
+type publicadorQueCuelga struct{}
+
+func (publicadorQueCuelga) Publicar(ctx context.Context, _ string, _ mensajeria.Sobre) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(10 * time.Second):
+		return nil
+	}
+}
+
 func armar() (*catalogo.Servicio, *almacenFalso, *publicadorFalso) {
 	a, p := &almacenFalso{}, &publicadorFalso{}
 	svc := catalogo.NuevoServicio(catalogo.Config{
@@ -495,6 +508,39 @@ func TestSinBrokerElCambioQuedaEnElOutbox(t *testing.T) {
 	}
 	if pendientes, _ := alm.Pendientes(context.Background(), 10); len(pendientes) != 0 {
 		t.Errorf("quedaron %d pendientes", len(pendientes))
+	}
+}
+
+// Con el broker caído, publicar tarda lo que tarde su confirmación. La
+// operación no puede esperarlo: el gateway cortaría la request con un 504 por
+// un cambio que ya está guardado. El intento va acotado y la respuesta sale con
+// publicado:false.
+func TestUnBrokerQueNoRespondeNoDemoraLaRespuesta(t *testing.T) {
+	a := &almacenFalso{}
+	lento := &publicadorQueCuelga{}
+	svc := catalogo.NuevoServicio(catalogo.Config{
+		Almacen: a, Publicador: lento,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+
+	inicio := time.Now()
+	res, err := svc.AltaProveedor(context.Background(), catalogo.ProveedorNuevo{
+		Codigo: "andes", Nombre: "Andes", CUIT: "30-andes",
+	})
+	tardo := time.Since(inicio)
+
+	if err != nil {
+		t.Fatalf("el alta no tiene que fallar: %v", err)
+	}
+	if res.Publicado {
+		t.Error("Publicado = true con un broker que no responde")
+	}
+	// Con margen, pero bien por debajo de los 3 s del gateway.
+	if tardo > 2*catalogo.TimeoutPublicacionEnLinea {
+		t.Errorf("tardó %v: el intento de publicar tiene que estar acotado", tardo)
+	}
+	if pendientes, _ := a.Pendientes(context.Background(), 10); len(pendientes) != 1 {
+		t.Errorf("pendientes = %d, quiero 1: el evento tiene que quedar en el outbox", len(pendientes))
 	}
 }
 

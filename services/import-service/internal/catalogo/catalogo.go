@@ -38,6 +38,14 @@ const IDBaseABM int64 = 1000
 // unidadPorDefecto es el default de la columna unidad en proveedores-service.
 const unidadPorDefecto = "unidad"
 
+// TimeoutPublicacionEnLinea acota el intento de publicar dentro de la request.
+// Es más corto que el timeout del gateway hacia este servicio (3 s) a propósito:
+// con el broker caído, el publicador espera su confirmación de 5 s y el cliente
+// recibiría un 504 por un cambio que ya está guardado. Pasado este tiempo la
+// operación responde 202 con `publicado: false` y el evento sale por el ciclo
+// de outbox (ADR-015).
+const TimeoutPublicacionEnLinea = time.Second
+
 // Errores de negocio. El adaptador HTTP los traduce a su status y su `code`.
 var (
 	ErrParametroInvalido  = errors.New("parámetro inválido")
@@ -424,8 +432,14 @@ func (s *Servicio) aplicar(ctx context.Context, op string, actual Cambio, estado
 		return Resultado{}, err
 	}
 
+	// Publicar en el acto es una optimización, no la garantía: la garantía es el
+	// outbox. Por eso el intento va acotado a TimeoutPublicacionEnLinea: con el
+	// broker caído, esperar los 5 s de la confirmación haría que el gateway
+	// cortara la request con un 504 por un cambio que igual quedó guardado.
 	res := Resultado{Proveedor: estado, EventoID: sobre.EventoID, Secuencia: estado.Secuencia}
-	if err := s.publicar(ctx, cambio); err != nil {
+	enLinea, cancelar := context.WithTimeout(ctx, TimeoutPublicacionEnLinea)
+	defer cancelar()
+	if err := s.publicar(enLinea, cambio); err != nil {
 		// El cambio ya está guardado: no es un error de la operación.
 		s.log.WarnContext(ctx, "el cambio quedó en el outbox: no se pudo publicar todavía",
 			"operacion", op, "proveedor", estado.Codigo, "evento_id", sobre.EventoID, "error", err.Error())

@@ -30,6 +30,10 @@ if [[ -z "$BASE" ]]; then
 fi
 MOCK="${MOCK:-http://localhost:$(desde_env PUERTO_FAV_MOCK)}"
 [[ "$MOCK" == "http://localhost:" ]] && MOCK="http://localhost:8090"
+# El puerto de la UI de RabbitMQ sale del .env: si en la máquina hay otro
+# proyecto con el 15672 tomado, acá está el que vale.
+UI_RABBIT="http://localhost:$(desde_env PUERTO_RABBITMQ_UI)"
+[[ "$UI_RABBIT" == "http://localhost:" ]] && UI_RABBIT="http://localhost:15672"
 
 titulo() { printf '\n\033[1m=== %s\033[0m\n' "$*"; }
 nota() { printf '    %s\n' "$*"; }
@@ -43,6 +47,18 @@ api() {
 }
 
 redis() { docker compose exec -T redis sh -c "redis-cli -a \"\$REDIS_PASSWORD\" --no-auth-warning $*"; }
+
+# interno llama a un servicio que no publica puerto al host. Las imágenes de
+# nuestros servicios son mínimas y no traen wget ni curl, así que la llamada
+# sale desde el contenedor de Redis, que es Alpine y está en la misma red.
+interno() {
+  local metodo="$1" url="$2"
+  if [[ "$metodo" == "POST" ]]; then
+    docker compose exec -T redis wget -qO- --post-data='' "$url" 2>/dev/null
+  else
+    docker compose exec -T redis wget -qO- "$url" 2>/dev/null
+  fi
+}
 # Cada base con su usuario, como la usa su servicio (ADR-003).
 psql_prov() {
   docker compose exec -T postgres psql -U "$(desde_env POSTGRES_USER)" \
@@ -62,8 +78,8 @@ el_estado() {
   titulo "Salud del gateway"
   curl -sS "$BASE/readyz" -w '\n[status %{http_code}]\n'
   titulo "Estado de la importación"
-  docker compose exec -T import-service wget -qO- http://localhost:8080/estado 2>/dev/null ||
-    nota "(import-service no publica puerto; si falla, usá: docker compose logs import-service)"
+  interno GET http://import-service:8080/estado ||
+    nota "(si falla: docker compose logs import-service)"
 }
 
 el_ranking() {
@@ -93,7 +109,7 @@ el_cache() {
   nota "2) Aciertos y fallos acumulados:"
   redis "INFO stats" | grep -E "keyspace_hits|keyspace_misses"
   nota "3) Latencia con caché:"
-  curl -sS -o /dev/null -H "X-API-Key: $CLAVE" -w '    con caché:  %{time_total}s\n' \
+  curl -sS -o /dev/null -H "X-API-Key: $CLAVE" -w '    con cache:  %{time_total}s\n' \
     "$BASE/api/v1/proveedores/recomendados?producto=$SKU&cantidad=1&limite=1"
   mirar "el TTL baja de 60 hacia 0; los hits suben; y si parás Redis sigue en 200, más lento"
   nota "Para la falla abierta: docker compose stop redis && (repetir) && docker compose start redis"
@@ -103,11 +119,16 @@ el_cola() {
   titulo "La cola: un cambio en FAV viaja por RabbitMQ"
   nota "1) Estado de las colas antes:"
   docker compose exec -T rabbitmq rabbitmqctl list_queues name messages 2>/dev/null | grep -E 'lista-precios|name'
-  nota "2) Cambio de precio en el mock de FAV:"
+  # El precio cambia en cada corrida: repetir el mismo valor hace que la
+  # importación responda "sin_cambios" y no publique nada. Es lo correcto, pero
+  # no demuestra nada.
+  local precio=$((30000 + RANDOM % 9000))
+  nota "2) Cambio de precio en el mock de FAV, a $precio:"
   curl -sS -X POST "$MOCK/_mock/precio" -H 'Content-Type: application/json' \
-    -d "{\"varianteId\":\"${SKU_FAV#FAV-}\",\"precio\":31999}" -w '\n[status %{http_code}]\n'
+    -d "{\"varianteId\":\"${SKU_FAV#FAV-}\",\"precio\":$precio}" -w '\n[status %{http_code}]\n'
   nota "3) Forzar la sincronización (sin esperar los 5 minutos):"
-  docker compose exec -T import-service wget -qO- --post-data='' http://localhost:8080/sincronizar 2>/dev/null || true
+  interno POST http://import-service:8080/sincronizar || nota "(no respondió)"
+  echo
   sleep 4
   nota "4) Publicación y consumo, con el MISMO evento_id:"
   docker compose logs import-service --since 2m 2>/dev/null | grep -E "evento publicado|sincronización" | tail -3
@@ -140,18 +161,43 @@ el_dlq() {
   nota "Se da de alta un proveedor con el nombre de FAV, que en PostgreSQL es UNIQUE."
   nota "El ABM no lo puede detectar —FAV no está en su MongoDB, está en el seed—, así"
   nota "que el evento se publica y el consumidor lo rechaza con 23505."
-  api POST /api/v1/catalogo/proveedores \
-    '{"id":990,"codigo":"dlq-demo","nombre":"FAV (tienda de ropa)","cuit":"30-90909090-9"}'
+  local codigo="dlq-demo"
+  # Si quedó de una corrida anterior, se da de baja: mientras exista, la
+  # validación propia del ABM rechaza el alta con 409 PROVEEDOR_EN_USO y no se
+  # llega a publicar nada. Y se vacía la DLQ para arrancar en cero.
+  api DELETE "/api/v1/catalogo/proveedores/$codigo" >/dev/null 2>&1
+  sleep 2
+  docker compose exec -T rabbitmq rabbitmqctl purge_queue \
+    proveedores-service.lista-precios.dlq >/dev/null 2>&1
+
+  local alta
+  alta="$(api POST /api/v1/catalogo/proveedores \
+    "{\"id\":990,\"codigo\":\"$codigo\",\"nombre\":\"FAV (tienda de ropa)\",\"cuit\":\"30-90909090-9\"}")"
+  echo "$alta"
+  local evento
+  evento="$(printf '%s' "$alta" | grep -o '"evento_id":"[^"]*"' | head -1 | cut -d'"' -f4)"
   sleep 3
-  nota "El consumidor lo manda a la DLQ sin reintentar:"
+  nota "El consumidor manda ESE evento ($evento) a la DLQ sin reintentar:"
   docker compose logs proveedores-service-1 proveedores-service-2 --since 2m 2>/dev/null |
-    grep -E "cola de fallidos|rechaz" | tail -3
+    grep "$evento" | tail -2
   nota "Y queda en la cola de fallidos:"
   docker compose exec -T rabbitmq rabbitmqctl list_queues name messages 2>/dev/null | grep -E 'dlq|name'
   mirar "un solo intento, no tres: el mensaje no mejora con el tiempo"
-  nota "En la UI (http://localhost:15672) la DLQ sí deja usar 'Get messages'; la cola"
-  nota "principal no, por x-single-active-consumer."
-  nota "Limpieza: api DELETE /api/v1/catalogo/proveedores/dlq-demo"
+  nota "En la UI ($UI_RABBIT) la DLQ sí deja usar 'Get messages'; la cola"
+  nota "principal no, por x-single-active-consumer. Ahí se ve el sobre entero,"
+  nota "con su request_id, así que se puede rastrear de dónde salió."
+  nota ""
+  nota "Esto es la consecuencia que el ADR-015 declara: el ABM registró el cambio"
+  nota "en MongoDB y PostgreSQL no lo aplicó, así que las dos vistas difieren"
+  nota "hasta que alguien mire la DLQ. Por eso el ABM valida de antemano todo lo"
+  nota "que puede: un 409 en la cara del cliente es mejor que un 202 seguido de"
+  nota "un evento muerto. Lo que no puede validar es justo esto, porque FAV vive"
+  nota "en el seed de la otra base y el ABM no la lee."
+  nota ""
+  nota "Limpieza: se vacía la cola de fallidos (el documento de '$codigo' queda en"
+  nota "MongoDB a propósito: es el historial del ABM)."
+  docker compose exec -T rabbitmq rabbitmqctl purge_queue \
+    proveedores-service.lista-precios.dlq 2>&1 | tail -1
 }
 
 el_abm() {
@@ -234,7 +280,7 @@ el_breaker() {
     -d '{"modo":"caido"}' -w '\n[status %{http_code}]\n'
   nota "Tres sincronizaciones seguidas: a la cuarta el breaker ya no llama a FAV."
   for i in 1 2 3 4; do
-    docker compose exec -T import-service wget -qO- --post-data='' http://localhost:8080/sincronizar >/dev/null 2>&1
+    interno POST http://import-service:8080/sincronizar >/dev/null
     nota "  intento $i"
   done
   docker compose logs import-service --since 2m 2>/dev/null | grep -iE "breaker|abierto|fallida" | tail -4
@@ -246,7 +292,9 @@ el_breaker() {
 el_reindexar() {
   titulo "Reconstrucción del índice desde PostgreSQL"
   nota "El índice es derivado: siempre se puede rehacer."
-  docker compose exec -T proveedores-service-1 /reindexar 2>&1 | tail -5
+  # MSYS_NO_PATHCONV=1 es para Git Bash en Windows: si no, convierte el
+  # argumento /reindexar en una ruta de Windows y el exec falla.
+  MSYS_NO_PATHCONV=1 docker compose exec -T proveedores-service-1 /reindexar 2>&1 | tail -5
   api GET "/api/v1/productos/buscar?q=panel&tamanio=2"
   mirar "la búsqueda nunca queda vacía: se carga un índice temporal y se intercambia"
 }
@@ -292,11 +340,12 @@ el_traza() {
 el_metricas() {
   titulo "Métricas y alertas"
   nota "Las métricas del gateway (puerto interno 9091, no publicado):"
-  docker compose exec -T api-gateway wget -qO- http://localhost:9091/metrics 2>/dev/null |
+  interno GET http://api-gateway:9091/metrics |
     grep -E "^gateway_(http_requests_total|replicas_sanas|limite_rechazos_total)" | head -8 ||
-    nota "(si falla: docker compose exec api-gateway wget -qO- http://localhost:9091/metrics)"
-  nota "Prometheus:  http://localhost:9090/alerts"
-  nota "Grafana:     http://localhost:3000 (tablero 'capacidad')"
+    nota "(si falla, revisá PUERTO_METRICAS en el compose)"
+  nota "Prometheus:  http://localhost:$(desde_env PUERTO_PROMETHEUS)/alerts"
+  nota "Grafana:     http://localhost:$(desde_env PUERTO_GRAFANA) (tablero 'capacidad')"
+  nota "RabbitMQ:    $UI_RABBIT"
   mirar "el histograma con el corte en 0,3 s, que es el umbral del objetivo de servicio"
 }
 

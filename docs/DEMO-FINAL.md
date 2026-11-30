@@ -54,7 +54,7 @@ y las colas con argumentos nuevos solo se crean con el volumen vacío).
 Abrir en pestañas, antes de empezar:
 
 - **Jaeger** <http://localhost:16686>
-- **RabbitMQ** <http://localhost:15672> (usuario y clave de `.env`)
+- **RabbitMQ** el puerto de `PUERTO_RABBITMQ_UI` en tu `.env` (usuario y clave de `.env` también). Suele ser <http://localhost:15672>, pero si en la máquina corre otro proyecto que lo tenga tomado hay que moverlo: hoy está en <http://localhost:15673>
 - **Grafana** <http://localhost:3000>
 - el frontend <http://localhost:8080>
 

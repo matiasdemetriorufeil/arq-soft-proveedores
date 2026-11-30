@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/matiasdemetriorufeil/arq-soft-proveedores/services/proveedores-service/internal/adapters/postgres"
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/services/proveedores-service/internal/ports"
 )
 
@@ -93,9 +92,9 @@ func pendienteDeIndexar(t *testing.T, sku string) bool {
 // solo entraban por las migraciones. Tiene que escribirse antes de la secuencia,
 // porque secuencias_proveedor la referencia.
 func TestElAltaDelABMDaDeAltaAlProveedorYSuOferta(t *testing.T) {
+	repo := migrarCompartido(t)
 	limpiarABM(t)
 	t.Cleanup(func() { limpiarABM(t) })
-	repo := postgres.NuevoRepo(poolCompartido)
 
 	res := aplicar(t, repo, cambioABM("Proveedor de prueba ABM", "30-99999999-9",
 		[]string{skuABM}, map[string]float64{skuABM: 95}))
@@ -128,9 +127,9 @@ func TestElAltaDelABMDaDeAltaAlProveedorYSuOferta(t *testing.T) {
 // Una modificación del ABM que solo trae la identidad del proveedor actualiza
 // su fila sin tocar el catálogo.
 func TestLaModificacionDelProveedorNoBorraSusOfertas(t *testing.T) {
+	repo := migrarCompartido(t)
 	limpiarABM(t)
 	t.Cleanup(func() { limpiarABM(t) })
-	repo := postgres.NuevoRepo(poolCompartido)
 	aplicar(t, repo, cambioABM("Proveedor ABM", "30-99999999-9", []string{skuABM}, map[string]float64{skuABM: 95}))
 
 	aplicar(t, repo, cambioABM("Proveedor ABM renombrado", "30-88888888-8", nil, nil))
@@ -151,9 +150,9 @@ func TestLaModificacionDelProveedorNoBorraSusOfertas(t *testing.T) {
 // La baja del ABM borra el producto cuando queda sin ninguna oferta: es lo que
 // hace que desaparezca del ranking y del índice en vez de quedar sin precio.
 func TestLaBajaBorraElProductoSiQuedaSinOfertas(t *testing.T) {
+	repo := migrarCompartido(t)
 	limpiarABM(t)
 	t.Cleanup(func() { limpiarABM(t) })
-	repo := postgres.NuevoRepo(poolCompartido)
 	aplicar(t, repo, cambioABM("Proveedor ABM", "30-99999999-9", []string{skuABM}, map[string]float64{skuABM: 95}))
 
 	baja := cambioABM("Proveedor ABM", "30-99999999-9", nil, nil)
@@ -176,12 +175,12 @@ func TestLaBajaBorraElProductoSiQuedaSinOfertas(t *testing.T) {
 // Si otro proveedor sigue ofreciendo el SKU, el producto no se borra: solo se
 // va la oferta de quien lo dio de baja. Por eso la decisión es del consumidor.
 func TestLaBajaNoBorraElProductoQueOtroSigueOfreciendo(t *testing.T) {
+	repo := migrarCompartido(t)
 	limpiarABM(t)
 	t.Cleanup(func() {
 		limpiarABM(t)
 		limpiarFAV(t)
 	})
-	repo := postgres.NuevoRepo(poolCompartido)
 	aplicar(t, repo, cambioABM("Proveedor ABM", "30-99999999-9", []string{skuABM}, map[string]float64{skuABM: 95}))
 	// FAV ofrece el mismo SKU.
 	aplicar(t, repo, cambio(false, []string{skuABM}, map[string]float64{skuABM: 120}, nil))
@@ -207,9 +206,9 @@ func TestLaBajaNoBorraElProductoQueOtroSigueOfreciendo(t *testing.T) {
 // va con él porque la referencia; lo que sigue protegiendo contra reprocesar es
 // eventos_procesados, que es por evento_id (ADR-015).
 func TestLaBajaDelProveedorBorraSuFilaYSuSecuencia(t *testing.T) {
+	repo := migrarCompartido(t)
 	limpiarABM(t)
 	t.Cleanup(func() { limpiarABM(t) })
-	repo := postgres.NuevoRepo(poolCompartido)
 	aplicar(t, repo, cambioABM("Proveedor ABM", "30-99999999-9", []string{skuABM}, map[string]float64{skuABM: 95}))
 
 	baja := cambioABM("Proveedor ABM", "30-99999999-9", nil, nil)
@@ -240,9 +239,9 @@ func TestLaBajaDelProveedorBorraSuFilaYSuSecuencia(t *testing.T) {
 // envuelto en ports.ErrCambioRechazado, y por eso el consumidor lo manda
 // directo a la DLQ en lugar de gastar tres entregas.
 func TestUnNombreRepetidoDevuelveCambioRechazado(t *testing.T) {
+	repo := migrarCompartido(t)
 	limpiarABM(t)
 	t.Cleanup(func() { limpiarABM(t) })
-	repo := postgres.NuevoRepo(poolCompartido)
 
 	// "FAV (tienda de ropa)" es el nombre del proveedor 11, del seed.
 	_, err := repo.AplicarListaPrecios(context.Background(),
