@@ -5,6 +5,21 @@ cada uno: la teoría en dos párrafos, dónde está en **nuestro** código, y la
 preguntas que es razonable que caigan. La regla para contestar: *teoría + el
 archivo nuestro donde se ve*. Una respuesta solo teórica suena leída.
 
+> **Qué está en otro lado y no se repite acá.** Hay una guía de estudio aparte,
+> fuera del repo (`GUIA-DEFENSA-ARQUITECTURA.md`, en la carpeta de la materia),
+> con lo que este documento no cubre a propósito para no tener dos versiones de
+> lo mismo:
+>
+> - **"Qué es cada tecnología y por qué la usamos"** — RabbitMQ, Redis, las
+>   bases y el buscador en profundidad, con alternativas descartadas: su Parte 4,
+>   y las preguntas difíciles de cada una en su Parte 7.
+> - **El glosario** y el guion de la presentación oral por etapas.
+> - **Los ADR-001 a ADR-014** uno por uno.
+>
+> Esa guía es del commit `f6c98c4`, o sea **anterior** al ABM y a la correlación;
+> su Parte 9 dice qué quedó desactualizado. Lo de acá y lo del
+> [mapa de código](FINAL-MAPA-CODIGO.md) sí está al día.
+
 Índice:
 
 1. [Arquitectura hexagonal y en capas](#1-arquitectura-hexagonal-y-en-capas)

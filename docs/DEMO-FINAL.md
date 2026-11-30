@@ -10,6 +10,16 @@ Todo el recorrido está automatizado en
 `X-Request-ID`** para todas las llamadas, que es lo que después permite mostrar
 la trazabilidad sin buscar nada a mano.
 
+Para mostrar **una pieza sola** en vez del flujo completo —la caché, la DLQ, el
+límite de tráfico, el failover, el breaker— está
+[`scripts/disparar.sh`](../scripts/disparar.sh):
+
+```bash
+bash scripts/disparar.sh            # lista los 17 elementos
+bash scripts/disparar.sh cache dlq  # los que haga falta, en ese orden
+bash scripts/disparar.sh todo       # todos, dejando para el final los que apagan contenedores
+```
+
 ## 1. Los tres faltantes y dónde quedaron
 
 | Lo que marcó el profesor | Qué se hizo | Dónde |
