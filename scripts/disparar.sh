@@ -138,22 +138,46 @@ el_cola() {
   mirar "el evento_id repetido en las dos líneas, y el precio nuevo en el ranking"
 }
 
+# pendientes_catalogo cuenta los eventos del ABM sin publicar. El /estado de
+# import-service informa el outbox de la importación, que es otra colección.
+pendientes_catalogo() {
+  docker compose exec -T mongodb mongosh --quiet \
+    -u "$(desde_env MONGO_USER)" -p "$(desde_env MONGO_PASSWORD)" --authenticationDatabase admin \
+    "${MONGO_DB:-importaciones}" --eval \
+    'print("    catalogo_cambios sin publicar: " + db.catalogo_cambios.countDocuments({"evento.publicado":false}))' \
+    2>/dev/null || nota "(no se pudo consultar MongoDB)"
+}
+
 el_outbox() {
   titulo "Outbox: el broker caído no pierde el cambio"
   nota "1) Se apaga RabbitMQ:"
   docker compose stop rabbitmq
   nota "2) Un alta del ABM igual queda hecha, con publicado:false:"
-  api POST /api/v1/catalogo/proveedores \
-    '{"codigo":"outbox-demo","nombre":"Outbox Demo SRL","cuit":"30-10101010-1","productos":[{"sku":"DEMO-OUTBOX","nombre":"Producto de prueba","categoria":"paneles","precio_unitario":10,"stock_disponible":5}]}'
-  mirar '"publicado": false — el evento quedó en MongoDB'
+  local alta
+  alta="$(api POST /api/v1/catalogo/proveedores \
+    '{"codigo":"outbox-demo","nombre":"Outbox Demo SRL","cuit":"30-10101010-1","productos":[{"sku":"DEMO-OUTBOX","nombre":"Producto de prueba","categoria":"paneles","precio_unitario":10,"stock_disponible":5}]}')"
+  echo "$alta"
+  local evento
+  evento="$(printf '%s' "$alta" | grep -o '"evento_id":"[^"]*"' | head -1 | cut -d'"' -f4)"
+  mirar '"publicado": false, y 202 igual: el cambio está guardado en MongoDB'
+  nota "El evento quedó pendiente en la colección del ABM:"
+  pendientes_catalogo
+  nota "Y el ranking todavía NO lo tiene (nadie aplicó nada):"
+  api GET "/api/v1/proveedores/recomendados?producto=DEMO-OUTBOX&cantidad=1&limite=3"
+
   nota "3) Vuelve el broker; el ciclo de outbox publica en hasta 15 s:"
   docker compose start rabbitmq
-  sleep 25
-  docker compose logs import-service --since 1m 2>/dev/null | grep -E "catálogo publicado|outbox" | tail -3
-  api GET "/api/v1/catalogo/proveedores/outbox-demo"
+  sleep 30
+  nota "El evento $evento salió y el consumidor lo aplicó:"
+  docker compose logs import-service proveedores-service-1 proveedores-service-2 --since 2m 2>/dev/null |
+    grep "$evento" | tail -3
+  nota "Pendientes del ABM ahora:"
+  pendientes_catalogo
+  nota "Y el ranking ya lo tiene, sin que nadie repitiera la operación:"
+  api GET "/api/v1/proveedores/recomendados?producto=DEMO-OUTBOX&cantidad=1&limite=3"
   nota "Limpieza: se da de baja el proveedor de la prueba."
   api DELETE "/api/v1/catalogo/proveedores/outbox-demo" >/dev/null
-  mirar "nadie perdió el cambio: se aplicó solo cuando el broker volvió"
+  mirar "el mismo request_id en las dos líneas, y el cambio aplicado solo al volver el broker"
 }
 
 el_dlq() {
@@ -240,17 +264,41 @@ el_reserva() {
 
 el_limite() {
   titulo "Límite de tráfico: 429 con Retry-After"
-  nota "150 requests seguidas con la misma clave (ráfaga de 100, 50 por segundo):"
-  local codigos
-  codigos="$(for _ in $(seq 1 150); do
-    curl -sS -o /dev/null -H "X-API-Key: $CLAVE" -w '%{http_code}\n' \
-      "$BASE/api/v1/proveedores/recomendados?producto=$SKU&cantidad=1&limite=1"
-  done | sort | uniq -c)"
-  echo "$codigos"
-  nota "El cuerpo de un 429:"
-  curl -sS -i -H "X-API-Key: $CLAVE" \
-    "$BASE/api/v1/proveedores/recomendados?producto=$SKU&cantidad=1&limite=1" |
-    grep -iE "HTTP/|retry-after|LIMITE_EXCEDIDO" | head -4
+  # Las 300 van en UNA sola invocación de curl con -Z (transferencias
+  # paralelas). Con un proceso por request, el costo de arrancar curl deja el
+  # ritmo en unas 25 por segundo: por debajo del límite de 50, así que no se
+  # vería ningún 429.
+  nota "300 requests con la misma clave, 60 en paralelo (ráfaga de 100, 50 por segundo):"
+  local url="$BASE/api/v1/proveedores/recomendados?producto=$SKU&cantidad=1&limite=1"
+  local args=()
+  local i
+  for ((i = 0; i < 300; i++)); do
+    # Un -o por URL: con varias URLs, curl los aplica en orden.
+    args+=(-o /dev/null "$url")
+  done
+  curl -sS -Z --parallel-max 60 -H "X-API-Key: $CLAVE" -w '%{http_code}\n' "${args[@]}" |
+    sort | uniq -c | sed 's/^/    /'
+  # El cuerpo hay que capturarlo DENTRO de una ráfaga: el balde se repone a 50
+  # por segundo, así que una request suelta después ya encuentra fichas y
+  # devuelve 200.
+  nota "La respuesta completa de un 429, capturada dentro de la ráfaga:"
+  local dir
+  dir="$(mktemp -d)"
+  args=()
+  for ((i = 0; i < 20; i++)); do
+    # -i mete los headers en el mismo archivo que el cuerpo, así cada
+    # respuesta queda completa y sin mezclarse con las otras.
+    args+=(-o "$dir/$i" "$url")
+  done
+  curl -sS -i -Z --parallel-max 20 -H "X-API-Key: $CLAVE" "${args[@]}" >/dev/null 2>&1
+  local f
+  for f in "$dir"/*; do
+    if head -1 "$f" | grep -q 429; then
+      grep -iE "^HTTP/|^retry-after|LIMITE_EXCEDIDO" "$f" | sed 's/^/    /'
+      break
+    fi
+  done
+  rm -rf "$dir"
   mirar "aparecen 429 además de los 200, y el header Retry-After en segundos"
 }
 
@@ -286,6 +334,18 @@ el_breaker() {
   docker compose logs import-service --since 2m 2>/dev/null | grep -iE "breaker|abierto|fallida" | tail -4
   nota "Se restaura el mock:"
   curl -sS -X POST "$MOCK/_mock/modo" -H 'Content-Type: application/json' -d '{"modo":"normal"}' >/dev/null
+  # El breaker queda abierto 3,5 intervalos (unos 17 min con 5 m) y su estado
+  # vive en memoria, así que se reinicia el servicio: si no, la demo de la cola
+  # no funcionaría durante todo ese rato porque la sincronización se saltea.
+  nota "Y se reinicia import-service para cerrar el breaker, que si no queda"
+  nota "abierto unos 17 minutos y la demo de la cola no andaría:"
+  docker compose restart import-service 2>&1 | tail -1
+  local i
+  for i in $(seq 1 20); do
+    [[ "$(docker compose ps import-service --format '{{.Status}}' | grep -c healthy)" == "1" ]] && break
+    sleep 3
+  done
+  interno GET http://import-service:8080/estado | grep -o '"circuit_breaker":"[^"]*"' | sed 's/^/    /'
   mirar "las primeras tres fallan contra FAV; la cuarta falla sin llamarlo"
 }
 

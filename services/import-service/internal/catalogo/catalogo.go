@@ -38,12 +38,10 @@ const IDBaseABM int64 = 1000
 // unidadPorDefecto es el default de la columna unidad en proveedores-service.
 const unidadPorDefecto = "unidad"
 
-// TimeoutPublicacionEnLinea acota el intento de publicar dentro de la request.
-// Es más corto que el timeout del gateway hacia este servicio (3 s) a propósito:
-// con el broker caído, el publicador espera su confirmación de 5 s y el cliente
-// recibiría un 504 por un cambio que ya está guardado. Pasado este tiempo la
-// operación responde 202 con `publicado: false` y el evento sale por el ciclo
-// de outbox (ADR-015).
+// TimeoutPublicacionEnLinea acota cuánto espera la request al intento de
+// publicar. Es más corto que el timeout del gateway hacia este servicio (3 s) a
+// propósito: pasado este tiempo la operación responde 202 con
+// `publicado: false` y el evento sale por el ciclo de outbox (ADR-015).
 const TimeoutPublicacionEnLinea = time.Second
 
 // Errores de negocio. El adaptador HTTP los traduce a su status y su `code`.
@@ -432,14 +430,8 @@ func (s *Servicio) aplicar(ctx context.Context, op string, actual Cambio, estado
 		return Resultado{}, err
 	}
 
-	// Publicar en el acto es una optimización, no la garantía: la garantía es el
-	// outbox. Por eso el intento va acotado a TimeoutPublicacionEnLinea: con el
-	// broker caído, esperar los 5 s de la confirmación haría que el gateway
-	// cortara la request con un 504 por un cambio que igual quedó guardado.
 	res := Resultado{Proveedor: estado, EventoID: sobre.EventoID, Secuencia: estado.Secuencia}
-	enLinea, cancelar := context.WithTimeout(ctx, TimeoutPublicacionEnLinea)
-	defer cancelar()
-	if err := s.publicar(enLinea, cambio); err != nil {
+	if err := s.publicarEnLinea(ctx, cambio); err != nil {
 		// El cambio ya está guardado: no es un error de la operación.
 		s.log.WarnContext(ctx, "el cambio quedó en el outbox: no se pudo publicar todavía",
 			"operacion", op, "proveedor", estado.Codigo, "evento_id", sobre.EventoID, "error", err.Error())
@@ -450,6 +442,35 @@ func (s *Servicio) aplicar(ctx context.Context, op string, actual Cambio, estado
 		"proveedor", estado.Codigo, "proveedor_id", estado.ID,
 		"secuencia", estado.Secuencia, "evento_id", sobre.EventoID)
 	return res, nil
+}
+
+// ErrSinPublicarTodavia dice que el broker no contestó dentro del tiempo que la
+// request puede esperar. No es una falla de la operación: el cambio ya está
+// guardado y el evento sale por el ciclo de outbox.
+var ErrSinPublicarTodavia = errors.New("el broker no respondió en el acto")
+
+// publicarEnLinea intenta publicar sin hacer esperar al cliente.
+//
+// Publicar en el acto es una optimización; la garantía es el outbox. El
+// publicador abre la conexión con sus propios timeouts —5 s de confirmación, y
+// un dial que no mira el contexto—, así que con el broker caído el intento
+// tarda más que los 3 s que el gateway le da a este servicio y el cliente
+// recibiría un 504 por un cambio que salió bien. Por eso el intento corre en
+// otra goroutine y la request no lo espera más de TimeoutPublicacionEnLinea.
+//
+// La goroutine sigue hasta terminar, con un contexto que no se cancela al
+// responder: si el broker contesta tarde, el evento queda marcado como
+// publicado igual. Y si en el medio el ciclo de outbox lo publica también, el
+// consumidor descarta el duplicado por `evento_id`.
+func (s *Servicio) publicarEnLinea(ctx context.Context, c Cambio) error {
+	hecho := make(chan error, 1)
+	go func() { hecho <- s.publicar(context.WithoutCancel(ctx), c) }()
+	select {
+	case err := <-hecho:
+		return err
+	case <-time.After(TimeoutPublicacionEnLinea):
+		return ErrSinPublicarTodavia
+	}
 }
 
 func (s *Servicio) publicar(ctx context.Context, c Cambio) error {
