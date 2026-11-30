@@ -43,11 +43,11 @@ func pedir(t *testing.T, h http.Handler, metodo, ruta string) (*httptest.Respons
 var silencio = slog.New(slog.NewJSONHandler(io.Discard, nil))
 
 func TestReadyzDependeSoloDeMongo(t *testing.T) {
-	h := NuevoHandler(&sincFalso{}, saludFalsa{}, silencio)
+	h := NuevoHandler(Config{Sincronizador: &sincFalso{}, Salud: saludFalsa{}, Logger: silencio})
 	if rec, _ := pedir(t, h, "GET", "/readyz"); rec.Code != 200 {
 		t.Errorf("readyz = %d", rec.Code)
 	}
-	h = NuevoHandler(&sincFalso{}, saludFalsa{err: errors.New("sin mongo")}, silencio)
+	h = NuevoHandler(Config{Sincronizador: &sincFalso{}, Salud: saludFalsa{err: errors.New("sin mongo")}, Logger: silencio})
 	if rec, _ := pedir(t, h, "GET", "/readyz"); rec.Code != 503 {
 		t.Errorf("readyz con mongo caído = %d", rec.Code)
 	}
@@ -58,7 +58,7 @@ func TestReadyzDependeSoloDeMongo(t *testing.T) {
 
 func TestEstadoYSincronizarManual(t *testing.T) {
 	s := &sincFalso{}
-	h := NuevoHandler(s, saludFalsa{}, silencio)
+	h := NuevoHandler(Config{Sincronizador: s, Salud: saludFalsa{}, Logger: silencio})
 
 	rec, cuerpo := pedir(t, h, "GET", "/estado")
 	if rec.Code != 200 || cuerpo["proveedor"] != "fav" || cuerpo["circuit_breaker"] != "cerrado" {

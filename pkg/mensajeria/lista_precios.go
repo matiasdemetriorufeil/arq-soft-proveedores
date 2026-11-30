@@ -17,6 +17,11 @@ const (
 	// MotivoCatalogoVencido: el proveedor lleva más de 24 h sin poder
 	// sincronizarse y sus ofertas se retiran del ranking (ADR-009).
 	MotivoCatalogoVencido = "catalogo_vencido"
+	// MotivoABM: alguien dio de alta, modificó o dio de baja un proveedor o un
+	// producto por la API del catálogo (ADR-015). El evento es el mismo que el
+	// de la importación a propósito: el consumidor no tiene que saber si el
+	// cambio lo trajo una sincronización o una persona.
+	MotivoABM = "abm"
 )
 
 // ListaPreciosActualizada son los datos del evento. Trae solo lo que cambió
@@ -38,13 +43,31 @@ type ListaPreciosActualizada struct {
 	Ofertas []OfertaEvento `json:"ofertas"`
 	// Bajas son los SKU cuyas ofertas de este proveedor hay que borrar.
 	Bajas []string `json:"bajas"`
+	// BorrarProductosSinOfertas pide que, después de aplicar las bajas, se
+	// borren los productos tocados que hayan quedado sin ninguna oferta de
+	// ningún proveedor. Lo manda el ABM, porque una baja tiene que verse
+	// desaparecer del ranking y del índice. La importación de FAV no lo manda:
+	// ahí un producto sin ofertas sigue siendo parte del catálogo y vuelve en
+	// cuanto el proveedor lo repone.
+	//
+	// Quién decide es el consumidor y no el que publica, porque "no le queda
+	// ninguna oferta" depende de los demás proveedores, que solo conoce
+	// proveedores-service.
+	BorrarProductosSinOfertas bool `json:"borrar_productos_sin_ofertas,omitempty"`
+	// ProveedorBaja retira al proveedor: se borran todas sus ofertas y después
+	// el proveedor. Va junto con Completa y sin ofertas.
+	ProveedorBaja bool `json:"proveedor_baja,omitempty"`
 }
 
-// ProveedorEvento identifica al proveedor dueño de las ofertas.
+// ProveedorEvento identifica al proveedor dueño de las ofertas. Nombre y CUIT
+// viajan para que el consumidor pueda dar de alta un proveedor que todavía no
+// tiene: antes del ABM las filas de proveedores solo entraban por las
+// migraciones, así que alcanzaba con el id.
 type ProveedorEvento struct {
 	ID     int64  `json:"id"`
 	Codigo string `json:"codigo"`
 	Nombre string `json:"nombre"`
+	CUIT   string `json:"cuit,omitempty"`
 }
 
 // ProductoEvento tiene las columnas de la tabla productos de

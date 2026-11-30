@@ -201,6 +201,42 @@ func TestIndexarArmaElDocumentoConIdYListaDeProveedores(t *testing.T) {
 	}
 }
 
+// La baja del ABM se ve en la búsqueda porque el documento se borra por su id,
+// el mismo que usó Indexar.
+func TestBorrarDocumentosMandaLosIdsDelLote(t *testing.T) {
+	c, m := armar(t)
+	if err := c.BorrarDocumentos(context.Background(), []string{"A", "B"}); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(m.cuerpos["POST /indexes/productos/documents/delete-batch"]), &ids); err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 2 || ids[0] != idDeDocumento("A") || ids[1] != idDeDocumento("B") {
+		t.Errorf("ids = %v", ids)
+	}
+}
+
+// Sin índice no hay nada que borrar: no es un error, así que el SKU no queda
+// pendiente para siempre.
+func TestBorrarDocumentosSinIndiceNoEsError(t *testing.T) {
+	m := &motorFalso{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/delete-batch") {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"code":"index_not_found","message":"no"}`)
+			return
+		}
+		m.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	c := NuevoCliente(srv.URL, "secreto", "")
+	if err := c.BorrarDocumentos(context.Background(), []string{"A"}); err != nil {
+		t.Errorf("err = %v, quiero nil", err)
+	}
+}
+
 func TestBuscarArmaLaConsultaYLeeLaRespuesta(t *testing.T) {
 	c, m := armar(t)
 	m.busqueda = `{"hits":[{"id":"x","sku":"A","nombre":"Panel","precio_min":10.5,"proveedores":["Andes"]}],"totalHits":21,"page":2,"hitsPerPage":5}`

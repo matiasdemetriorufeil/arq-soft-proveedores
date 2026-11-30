@@ -74,6 +74,11 @@ type Config struct {
 	// http://stock-service:8080.
 	StockURL *url.URL
 
+	// CatalogoURL es la base de import-service, que atiende el ABM de
+	// proveedores y productos (ADR-015), por ejemplo
+	// http://import-service:8080. Sin ella, el ABM no se publica.
+	CatalogoURL *url.URL
+
 	// Límite de tráfico por identidad (token bucket) y, aparte, por IP en el
 	// login.
 	LimitePorSegundo float64
@@ -113,7 +118,10 @@ func NuevoHandler(cfg Config) http.Handler {
 	mux.Handle("GET "+rutaCapacidad, protegida(http.HandlerFunc(p.reenviar)))
 	mux.Handle("GET "+rutaBusqueda, protegida(http.HandlerFunc(p.reenviar)))
 	if cfg.StockURL != nil {
-		mux.Handle(prefijoStock, protegida(nuevoProxyStock(cfg.StockURL, p.timeout, cfg.Logger)))
+		mux.Handle(prefijoStock, protegida(nuevoProxyDirecto("stock-service", cfg.StockURL, p.timeout, cfg.Logger)))
+	}
+	if cfg.CatalogoURL != nil {
+		mux.Handle(prefijoCatalogo, protegida(nuevoProxyDirecto("import-service", cfg.CatalogoURL, p.timeout, cfg.Logger)))
 	}
 	if auth.loginHabilitado() {
 		limLogin := nuevoLimitador(cfg.LoginPorSegundo, cfg.LoginRafaga)

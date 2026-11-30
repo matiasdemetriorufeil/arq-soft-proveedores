@@ -28,8 +28,22 @@ type Salud interface {
 // reintentos a FAV (4 intentos de 3 s y sus esperas) y la escritura.
 const TimeoutSincronizacionManual = 30 * time.Second
 
+// Config agrupa las dependencias del adaptador HTTP.
+type Config struct {
+	Sincronizador Sincronizador
+	Salud         Salud
+	// Catalogo puede ser nil: sin él, el ABM no se registra y el servicio
+	// expone solo la operación de la importación.
+	Catalogo ServicioCatalogo
+	// APIKeys protege las rutas del ABM, que sí pasan por el gateway. Las de
+	// operación (/estado, /sincronizar) siguen siendo internas y sin clave.
+	APIKeys []string
+	Logger  *slog.Logger
+}
+
 // NuevoHandler arma las rutas.
-func NuevoHandler(s Sincronizador, salud Salud, log *slog.Logger) http.Handler {
+func NuevoHandler(cfg Config) http.Handler {
+	s, salud, log := cfg.Sincronizador, cfg.Salud, cfg.Logger
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		escribirJSON(w, http.StatusOK, map[string]string{"estado": "vivo"})
@@ -64,6 +78,9 @@ func NuevoHandler(s Sincronizador, salud Salud, log *slog.Logger) http.Handler {
 		}
 		escribirJSON(w, http.StatusOK, res)
 	})
+	if cfg.Catalogo != nil {
+		rutasCatalogo(mux, cfg.Catalogo, cfg.APIKeys, log)
+	}
 	return conRequestLog(log, mux)
 }
 

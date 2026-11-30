@@ -224,6 +224,9 @@ services:
       FAV_PROVEEDOR_ID: "11"
       FAV_FLETE: ${FAV_FLETE:-0}
       INTERVALO_SINCRONIZACION: ${INTERVALO_SINCRONIZACION:-5m}
+      # Protege el ABM de catálogo, que es la única parte de este servicio que
+      # se publica por el gateway (ADR-015). Sin esto el ABM no se registra.
+      API_KEYS: ${API_KEYS:?falta API_KEYS en .env}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     depends_on:
       mongodb:
@@ -334,6 +337,9 @@ services:
       # stock-service, publicado en /api/v1/stock/ (sin balanceo: una sola
       # instancia).
       STOCK_URL: http://stock-service:8080
+      # El ABM de proveedores y productos lo atiende import-service, que no
+      # publica puerto al host: entra por el gateway o no entra (ADR-015).
+      CATALOGO_URL: http://import-service:8080
       # Login del frontend: usuarios de demo y secreto con el que se firman
       # los JWT. Sin alguno de los dos, no hay login y solo vale X-API-Key.
       USUARIOS: ${USUARIOS:-}

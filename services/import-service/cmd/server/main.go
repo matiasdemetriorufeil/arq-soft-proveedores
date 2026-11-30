@@ -22,6 +22,7 @@ import (
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/pkg/observabilidad"
 	httpadapter "github.com/matiasdemetriorufeil/arq-soft-proveedores/services/import-service/internal/adapters/http"
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/services/import-service/internal/adapters/mongo"
+	"github.com/matiasdemetriorufeil/arq-soft-proveedores/services/import-service/internal/catalogo"
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/services/import-service/internal/dominio"
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/services/import-service/internal/fav"
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/services/import-service/internal/resiliencia"
@@ -41,6 +42,9 @@ const (
 	// ya estaría semiabierto en la vuelta siguiente y nunca evitaría una llamada.
 	fallasParaAbrir   = 3
 	intervalosAbierto = 3
+	// limiteOutboxCatalogo es cuántos eventos del ABM se publican por vuelta.
+	// Es el mismo lote que usa el outbox de la importación.
+	limiteOutboxCatalogo = 50
 )
 
 type config struct {
@@ -53,6 +57,10 @@ type config struct {
 	proveedorID int64
 	flete       float64
 	intervalo   time.Duration
+	// apiKeys protege el ABM de catálogo, que es la única parte de este
+	// servicio que se publica por el gateway. Sin claves, el ABM no se
+	// registra: una API de escritura sin autenticación no se expone.
+	apiKeys []string
 }
 
 func env(clave, porDefecto string) string {
@@ -70,6 +78,11 @@ func cargarConfig() (config, error) {
 		rabbitURL: env("RABBITMQ_URL", ""),
 		favURL:    env("FAV_URL", ""),
 		favClave:  env("FAV_API_KEY", ""),
+	}
+	for _, k := range strings.Split(env("API_KEYS", ""), ",") {
+		if k = strings.TrimSpace(k); k != "" {
+			c.apiKeys = append(c.apiKeys, k)
+		}
 	}
 	var err error
 	if c.proveedorID, err = strconv.ParseInt(env("FAV_PROVEEDOR_ID", "11"), 10, 64); err != nil {
@@ -155,9 +168,41 @@ func run(log *slog.Logger) error {
 	go cicloSincronizacion(ctx, log, sinc, cfg.intervalo)
 	go cicloOutbox(ctx, sinc)
 
+	// ABM de catálogo (ADR-015). Sin API_KEYS no se registra: es una API de
+	// escritura y se publica por el gateway, así que sin clave no va.
+	// Declarado con el tipo de la interfaz y no con *catalogo.Servicio: un
+	// puntero nil guardado en una interfaz no es nil, y el handler registraría
+	// las rutas contra un servicio inexistente.
+	var abm httpadapter.ServicioCatalogo
+	if len(cfg.apiKeys) == 0 {
+		log.Warn("ABM de catálogo apagado: falta API_KEYS")
+	} else {
+		almacenCatalogo := mongo.NuevoCatalogo(cliente, cfg.mongoDB)
+		if err := crearIndicesDeCatalogoConReintentos(ctx, log, almacenCatalogo); err != nil {
+			return err
+		}
+		svc := catalogo.NuevoServicio(catalogo.Config{
+			Almacen:    almacenCatalogo,
+			Publicador: pub,
+			Logger:     log,
+			// El catálogo de FAV lo gobierna la importación: editarlo a mano
+			// duraría hasta la sincronización siguiente.
+			Gestionados: []string{"fav"},
+		})
+		abm = svc
+		go cicloOutboxCatalogo(ctx, log, svc)
+		log.Info("ABM de catálogo encendido", "proveedores_gestionados", "fav")
+	}
+
 	srv := &http.Server{
-		Addr:              ":" + cfg.port,
-		Handler:           httpadapter.NuevoHandler(sinc, almacen, log),
+		Addr: ":" + cfg.port,
+		Handler: httpadapter.NuevoHandler(httpadapter.Config{
+			Sincronizador: sinc,
+			Salud:         almacen,
+			Catalogo:      abm,
+			APIKeys:       cfg.apiKeys,
+			Logger:        log,
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      httpadapter.TimeoutSincronizacionManual + 5*time.Second,
@@ -223,6 +268,44 @@ func cicloOutbox(ctx context.Context, s *sincronizacion.Sincronizador) {
 			s.PublicarPendientes(observabilidad.ConRequestID(ctx, observabilidad.NuevoRequestID()))
 		}
 	}
+}
+
+// cicloOutboxCatalogo reintenta los eventos del ABM que quedaron sin publicar
+// porque el broker no estaba. Cada vuelta lleva su propio id de correlación,
+// igual que la de la importación: el evento ya trae el id de la request que lo
+// originó, pero la vuelta que lo publica es un trabajo de fondo aparte.
+func cicloOutboxCatalogo(ctx context.Context, log *slog.Logger, s *catalogo.Servicio) {
+	t := time.NewTicker(intervaloOutbox)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			vuelta := observabilidad.ConRequestID(ctx, observabilidad.NuevoRequestID())
+			if _, err := s.PublicarPendientes(vuelta, limiteOutboxCatalogo); err != nil && ctx.Err() == nil {
+				log.WarnContext(vuelta, "quedan cambios de catálogo sin publicar", "error", err.Error())
+			}
+		}
+	}
+}
+
+// crearIndicesDeCatalogoConReintentos tolera que MongoDB todavía esté
+// arrancando, igual que el de las importaciones.
+func crearIndicesDeCatalogoConReintentos(ctx context.Context, log *slog.Logger, a *mongo.AlmacenCatalogo) error {
+	var err error
+	for intento := 1; intento <= 15; intento++ {
+		if err = a.CrearIndicesCatalogo(ctx); err == nil {
+			return nil
+		}
+		log.Warn("MongoDB todavía no responde; reintentando", "intento", intento, "error", err.Error())
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return fmt.Errorf("crear índices del catálogo en MongoDB: %w", err)
 }
 
 // crearIndicesConReintentos tolera que MongoDB todavía esté arrancando.

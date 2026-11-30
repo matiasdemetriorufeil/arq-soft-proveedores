@@ -22,11 +22,17 @@ import (
 // directo, nunca por el gateway (ADR-009).
 const prefijoStock = "/api/v1/stock/"
 
-// proxyStock reenvía a la única instancia de stock-service. No hay balanceo ni
-// reintento: la reserva es un POST, y aunque es idempotente por
-// Idempotency-Key, reintentarla es decisión del cliente, que es quien tiene
-// la clave.
-type proxyStock struct {
+// prefijoCatalogo es el ABM de proveedores y productos, que vive en
+// import-service (ADR-015). Es la única parte de ese servicio que se publica:
+// /estado y /sincronizar siguen siendo internos, para operar el servicio.
+const prefijoCatalogo = "/api/v1/catalogo/"
+
+// proxyDirecto reenvía a una única instancia, sin balanceo ni reintento: lo
+// usan stock-service y el ABM de catálogo, que son POST/PUT/DELETE. Aunque la
+// reserva es idempotente por Idempotency-Key, reintentarla es decisión del
+// cliente, que es quien tiene la clave; y un alta del ABM no se repite sola.
+type proxyDirecto struct {
+	nombre  string
 	destino *url.URL
 	reverse *httputil.ReverseProxy
 	timeout time.Duration
@@ -34,8 +40,8 @@ type proxyStock struct {
 
 type ctxErrStock struct{}
 
-func nuevoProxyStock(destino *url.URL, timeout time.Duration, log *slog.Logger) *proxyStock {
-	p := &proxyStock{destino: destino, timeout: timeout}
+func nuevoProxyDirecto(nombre string, destino *url.URL, timeout time.Duration, log *slog.Logger) *proxyDirecto {
+	p := &proxyDirecto{nombre: nombre, destino: destino, timeout: timeout}
 	p.reverse = &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(destino)
@@ -57,7 +63,7 @@ func nuevoProxyStock(destino *url.URL, timeout time.Duration, log *slog.Logger) 
 	return p
 }
 
-func (p *proxyStock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (p *proxyDirecto) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), p.timeout)
 	defer cancel()
 	var errUpstream error
@@ -70,14 +76,14 @@ func (p *proxyStock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	LoggerDe(ctx).ErrorContext(ctx, "falla al reenviar a stock-service",
-		"upstream", p.destino.Host, "error", errUpstream.Error())
+	LoggerDe(ctx).ErrorContext(ctx, "falla al reenviar al upstream",
+		"servicio", p.nombre, "upstream", p.destino.Host, "error", errUpstream.Error())
 	trace.SpanFromContext(ctx).RecordError(errUpstream)
 	if errors.Is(errUpstream, context.DeadlineExceeded) {
 		escribirProblema(w, r, http.StatusGatewayTimeout, CodigoNoDisponible,
-			"stock-service no respondió dentro del tiempo límite; reintentar más tarde")
+			p.nombre+" no respondió dentro del tiempo límite; reintentar más tarde")
 		return
 	}
 	escribirProblema(w, r, http.StatusBadGateway, CodigoNoDisponible,
-		"no se pudo contactar a stock-service; reintentar más tarde")
+		"no se pudo contactar a "+p.nombre+"; reintentar más tarde")
 }

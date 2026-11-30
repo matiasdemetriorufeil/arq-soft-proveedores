@@ -21,6 +21,9 @@ type almacenFalso struct {
 	errLectura  error
 	// alLeerDocs simula un cambio que llega mientras se arma el documento.
 	alLeerDocs func()
+	// borrados son los SKU que DocumentosDeProductos no devuelve: simula un
+	// producto que el ABM dio de baja de PostgreSQL.
+	borrados map[string]bool
 }
 
 func (a *almacenFalso) SKUsPendientes(_ context.Context, limite int) ([]ports.SKUPendiente, error) {
@@ -54,9 +57,12 @@ func (a *almacenFalso) DocumentosDeProductos(_ context.Context, skus []string) (
 	if a.alLeerDocs != nil {
 		a.alLeerDocs()
 	}
-	docs := make([]ports.DocumentoProducto, len(skus))
-	for i, s := range skus {
-		docs[i] = ports.DocumentoProducto{SKU: s}
+	docs := make([]ports.DocumentoProducto, 0, len(skus))
+	for _, s := range skus {
+		if a.borrados[s] {
+			continue
+		}
+		docs = append(docs, ports.DocumentoProducto{SKU: s})
 	}
 	return docs, nil
 }
@@ -85,8 +91,20 @@ type indiceFalso struct {
 	errCargado     error
 	errIndexar     error
 	errReconstruir error
+	errBorrar      error
 	indexados      []string
+	sacados        []string
 	reconstruidos  int
+}
+
+func (i *indiceFalso) BorrarDocumentos(_ context.Context, skus []string) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.errBorrar != nil {
+		return i.errBorrar
+	}
+	i.sacados = append(i.sacados, skus...)
+	return nil
 }
 
 func (i *indiceFalso) IndiceCargado(context.Context) (bool, error) {
@@ -130,6 +148,53 @@ func TestVueltaIndexaYQuitaLoPendiente(t *testing.T) {
 	}
 	if len(i.indexados) != 2 || len(a.pendientes) != 0 {
 		t.Errorf("indexados = %v, pendientes = %v", i.indexados, a.pendientes)
+	}
+}
+
+// Un SKU pendiente que ya no está en PostgreSQL —lo dio de baja el ABM— se
+// borra del índice. Sin esto el documento viejo quedaría para siempre: Indexar
+// solo escribe lo que existe y QuitarPendientes saca el SKU de la cola.
+func TestUnProductoDadoDeBajaSeBorraDelIndice(t *testing.T) {
+	a := &almacenFalso{
+		pendientes: []ports.SKUPendiente{{SKU: "A", Version: 1}, {SKU: "BAJA", Version: 2}},
+		borrados:   map[string]bool{"BAJA": true},
+	}
+	i := &indiceFalso{cargado: true}
+	if err := armar(a, i).Vuelta(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(i.indexados) != 1 || i.indexados[0] != "A" {
+		t.Errorf("indexados = %v, quiero solo A", i.indexados)
+	}
+	if len(i.sacados) != 1 || i.sacados[0] != "BAJA" {
+		t.Errorf("sacados del índice = %v, quiero [BAJA]", i.sacados)
+	}
+	if len(a.pendientes) != 0 {
+		t.Errorf("pendientes = %v, quiero que queden drenados", a.pendientes)
+	}
+}
+
+// Si el borrado falla, el SKU sigue pendiente: la baja se reintenta en la
+// próxima vuelta en vez de quedar un documento fantasma.
+func TestSiFallaElBorradoElSKUSiguePendiente(t *testing.T) {
+	a := &almacenFalso{
+		pendientes: []ports.SKUPendiente{{SKU: "BAJA", Version: 1}},
+		borrados:   map[string]bool{"BAJA": true},
+	}
+	i := &indiceFalso{cargado: true, errBorrar: errors.New("meilisearch caído")}
+	x := armar(a, i)
+	if err := x.Vuelta(context.Background()); err == nil {
+		t.Fatal("tenía que informar el error")
+	}
+	if len(a.pendientes) != 1 {
+		t.Fatalf("pendientes = %v: el SKU se perdió", a.pendientes)
+	}
+	i.errBorrar = nil
+	if err := x.Vuelta(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(i.sacados) != 1 || len(a.pendientes) != 0 {
+		t.Errorf("sacados = %v, pendientes = %v", i.sacados, a.pendientes)
 	}
 }
 

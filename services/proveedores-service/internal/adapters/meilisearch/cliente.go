@@ -214,6 +214,27 @@ func (c *Cliente) Indexar(ctx context.Context, docs []ports.DocumentoProducto) e
 	return c.cargar(ctx, c.indice, docs)
 }
 
+// BorrarDocumentos saca esos SKU del índice. Borrar uno que no está no es
+// error: el motor responde igual, y así la indexación es idempotente.
+func (c *Cliente) BorrarDocumentos(ctx context.Context, skus []string) error {
+	for inicio := 0; inicio < len(skus); inicio += tamanioLote {
+		lote := skus[inicio:min(inicio+tamanioLote, len(skus))]
+		ids := make([]string, len(lote))
+		for i, sku := range lote {
+			ids[i] = idDeDocumento(sku)
+		}
+		ruta := rutaIndices + "/" + c.indice + "/documents/delete-batch"
+		if err := c.tarea(ctx, http.MethodPost, ruta, ids); err != nil {
+			// Si el índice todavía no existe no hay nada que borrar.
+			if esCodigo(err, codigoIndiceNoExiste) {
+				return nil
+			}
+			return fmt.Errorf("borrar documentos de %s: %w", c.indice, err)
+		}
+	}
+	return nil
+}
+
 func (c *Cliente) cargar(ctx context.Context, indice string, docs []ports.DocumentoProducto) error {
 	for inicio := 0; inicio < len(docs); inicio += tamanioLote {
 		lote := docs[inicio:min(inicio+tamanioLote, len(docs))]

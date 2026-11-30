@@ -150,6 +150,15 @@ func (x *Indexador) drenar(ctx context.Context) error {
 		if err := x.indice.Indexar(ctx, docs); err != nil {
 			return err
 		}
+		// Un SKU pendiente sin documento es un producto que ya no está en
+		// PostgreSQL: lo dio de baja el ABM. Hay que borrarlo del índice, porque
+		// Indexar solo escribe lo que existe y QuitarPendientes lo saca de la
+		// cola: sin este paso el documento viejo quedaría para siempre.
+		if borrados := faltantes(skus, docs); len(borrados) > 0 {
+			if err := x.indice.BorrarDocumentos(ctx, borrados); err != nil {
+				return err
+			}
+		}
 		if err := x.almacen.QuitarPendientes(ctx, pendientes); err != nil {
 			return err
 		}
@@ -157,6 +166,24 @@ func (x *Indexador) drenar(ctx context.Context) error {
 			return nil
 		}
 	}
+}
+
+// faltantes son los SKU que se pidieron y no volvieron como documento.
+func faltantes(skus []string, docs []ports.DocumentoProducto) []string {
+	if len(docs) == len(skus) {
+		return nil
+	}
+	hay := make(map[string]struct{}, len(docs))
+	for _, d := range docs {
+		hay[d.SKU] = struct{}{}
+	}
+	var sin []string
+	for _, sku := range skus {
+		if _, ok := hay[sku]; !ok {
+			sin = append(sin, sku)
+		}
+	}
+	return sin
 }
 
 func (x *Indexador) reconstruir(ctx context.Context) error {

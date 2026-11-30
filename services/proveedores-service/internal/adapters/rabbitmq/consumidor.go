@@ -176,6 +176,13 @@ func (c *Consumidor) procesar(ctx context.Context, d amqp.Delivery) {
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "no se pudo aplicar")
+		// Una violación de restricción no mejora reintentando: va derecho a la
+		// cola de fallidos, igual que un sobre inválido. Solo se reintenta lo
+		// que puede ser transitorio, como una base que no responde (ADR-005).
+		if errors.Is(err, ports.ErrCambioRechazado) {
+			c.aFallidos(spanCtx, d, fmt.Errorf("evento %s: %w", sobre.EventoID, err))
+			return
+		}
 		c.reintentar(ctx, spanCtx, d, sobre.EventoID, err)
 		return
 	}
@@ -275,11 +282,16 @@ func leerCambio(s mensajeria.Sobre) (ports.CambioListaPrecios, error) {
 	}
 
 	cambio := ports.CambioListaPrecios{
-		EventoID:    s.EventoID,
-		ProveedorID: datos.Proveedor.ID,
-		Secuencia:   datos.Secuencia,
-		Completa:    datos.Completa,
-		Bajas:       datos.Bajas,
+		EventoID:        s.EventoID,
+		ProveedorID:     datos.Proveedor.ID,
+		ProveedorNombre: strings.TrimSpace(datos.Proveedor.Nombre),
+		ProveedorCUIT:   strings.TrimSpace(datos.Proveedor.CUIT),
+		Secuencia:       datos.Secuencia,
+		Completa:        datos.Completa,
+		Bajas:           datos.Bajas,
+
+		BorrarProductosSinOfertas: datos.BorrarProductosSinOfertas,
+		ProveedorBaja:             datos.ProveedorBaja,
 	}
 	for _, p := range datos.Productos {
 		unidad := p.Unidad
@@ -335,6 +347,12 @@ func validar(d mensajeria.ListaPreciosActualizada) error {
 		if strings.TrimSpace(sku) == "" {
 			return errors.New("baja sin SKU")
 		}
+	}
+	// La baja del proveedor retira todo su catálogo: con ofertas en el mismo
+	// evento el resultado dependería del orden en que se aplican, así que el
+	// evento se rechaza en vez de aplicar algo ambiguo.
+	if d.ProveedorBaja && len(d.Ofertas) > 0 {
+		return errors.New("un evento de baja de proveedor no puede traer ofertas")
 	}
 	return nil
 }

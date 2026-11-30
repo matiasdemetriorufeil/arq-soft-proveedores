@@ -55,6 +55,7 @@ type config struct {
 	duracionJWT  time.Duration
 	claveInterna string
 	stockURL     *url.URL
+	catalogoURL  *url.URL
 
 	limitePorSegundo float64
 	limiteRafaga     int
@@ -111,6 +112,14 @@ func cargarConfig() (config, error) {
 			return c, fmt.Errorf("STOCK_URL: se espera una URL como http://stock-service:8080, llegó %q", crudo)
 		}
 		c.stockURL = u
+	}
+
+	if crudo := strings.TrimSpace(os.Getenv("CATALOGO_URL")); crudo != "" {
+		u, err := url.Parse(crudo)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return c, fmt.Errorf("CATALOGO_URL: se espera una URL como http://import-service:8080, llegó %q", crudo)
+		}
+		c.catalogoURL = u
 	}
 
 	if c.limitePorSegundo, err = numeroDeEnv("LIMITE_POR_SEGUNDO", limitePorSegundoDefecto); err != nil {
@@ -251,6 +260,7 @@ func run(log *slog.Logger) error {
 			DuracionJWT:      cfg.duracionJWT,
 			ClaveInterna:     cfg.claveInterna,
 			StockURL:         cfg.stockURL,
+			CatalogoURL:      cfg.catalogoURL,
 			LimitePorSegundo: cfg.limitePorSegundo,
 			LimiteRafaga:     cfg.limiteRafaga,
 			LoginPorSegundo:  cfg.loginPorSegundo,
@@ -290,6 +300,7 @@ func run(log *slog.Logger) error {
 			"intervalo_salud", cfg.intervalo.String(),
 			"login", len(cfg.usuarios) > 0 && cfg.secretoJWT != "",
 			"stock_url", fmt.Sprint(cfg.stockURL),
+			"catalogo_url", fmt.Sprint(cfg.catalogoURL),
 			"limite_por_segundo", cfg.limitePorSegundo,
 			"puerto_metricas", cfg.puertoMetricas,
 		)

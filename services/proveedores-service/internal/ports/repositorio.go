@@ -4,6 +4,7 @@ package ports
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/services/proveedores-service/internal/domain"
@@ -48,13 +49,24 @@ type OfertaCambio struct {
 type CambioListaPrecios struct {
 	EventoID    string
 	ProveedorID int64
-	Secuencia   int64
+	// ProveedorNombre y ProveedorCUIT alcanzan para dar de alta al proveedor si
+	// no existe. Van vacíos cuando el evento no los trae, y entonces el
+	// proveedor tiene que existir ya.
+	ProveedorNombre string
+	ProveedorCUIT   string
+	Secuencia       int64
 	// Completa indica que Ofertas es el catálogo entero del proveedor: las suyas
 	// que no vengan se borran.
 	Completa  bool
 	Productos []ProductoCambio
 	Ofertas   []OfertaCambio
 	Bajas     []string
+	// BorrarProductosSinOfertas borra los productos tocados que quedaron sin
+	// ninguna oferta. Es lo que hace que una baja del ABM desaparezca del
+	// ranking y del índice en vez de quedar como un producto sin precio.
+	BorrarProductosSinOfertas bool
+	// ProveedorBaja retira al proveedor después de borrar sus ofertas.
+	ProveedorBaja bool
 }
 
 // ResultadoAplicacion dice qué pasó con un cambio.
@@ -66,6 +78,14 @@ type ResultadoAplicacion struct {
 	// SKUs son los productos tocados, sin repetir: incluye las ofertas borradas.
 	SKUs []string
 }
+
+// ErrCambioRechazado marca un cambio que el almacenamiento no va a aceptar por
+// más que se reintente: por ejemplo dos proveedores con el mismo nombre, que es
+// único. Lo devuelve el adaptador de salida y lo mira el de entrada, que manda
+// el evento directo a la cola de fallidos en lugar de gastar tres entregas
+// (ADR-005). Vive acá, en los puertos, porque es lo único que los dos
+// adaptadores comparten: ninguno importa al otro.
+var ErrCambioRechazado = errors.New("cambio rechazado por el almacenamiento")
 
 // AplicadorListaPrecios aplica un cambio de forma atómica e idempotente.
 type AplicadorListaPrecios interface {
@@ -139,6 +159,11 @@ type IndiceProductos interface {
 	IndiceCargado(ctx context.Context) (bool, error)
 	// Indexar crea o reemplaza esos documentos y vuelve cuando quedaron visibles.
 	Indexar(ctx context.Context, docs []DocumentoProducto) error
+	// BorrarDocumentos saca esos SKU del índice. Hace falta desde que el ABM
+	// puede dar de baja un producto: sin esto, un producto borrado de
+	// PostgreSQL seguiría apareciendo en la búsqueda para siempre, porque
+	// Indexar solo escribe lo que existe (ADR-015).
+	BorrarDocumentos(ctx context.Context, skus []string) error
 	// Reconstruir carga los documentos en un índice nuevo y lo intercambia con
 	// el vigente: la búsqueda nunca queda vacía.
 	Reconstruir(ctx context.Context, docs []DocumentoProducto) error

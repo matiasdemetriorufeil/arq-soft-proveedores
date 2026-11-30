@@ -2,10 +2,12 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/services/proveedores-service/internal/ports"
 )
@@ -15,6 +17,29 @@ const (
 	MotivoDuplicado      = "duplicado"
 	MotivoSecuenciaVieja = "secuencia_vieja"
 )
+
+// SQLSTATE de PostgreSQL que dicen que el evento está mal y no que la base esté
+// mal: dos proveedores con el mismo nombre o cuit (son UNIQUE), o una fila que
+// referencia algo que no existe.
+const (
+	codigoViolacionUnica = "23505" // unique_violation
+	codigoViolacionFK    = "23503" // foreign_key_violation
+	codigoViolacionCheck = "23514" // check_violation
+)
+
+// comoRechazo convierte una violación de restricción en ports.ErrCambioRechazado
+// y deja pasar cualquier otro error tal cual: una base caída sí se reintenta.
+func comoRechazo(err error) error {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return err
+	}
+	switch pgErr.Code {
+	case codigoViolacionUnica, codigoViolacionFK, codigoViolacionCheck:
+		return fmt.Errorf("%w: %s (%s)", ports.ErrCambioRechazado, pgErr.Message, pgErr.Code)
+	}
+	return err
+}
 
 var _ ports.AplicadorListaPrecios = (*Repo)(nil)
 
@@ -29,6 +54,31 @@ INSERT INTO secuencias_proveedor (proveedor_id, ultima_secuencia) VALUES ($1, $2
 ON CONFLICT (proveedor_id) DO UPDATE
    SET ultima_secuencia = EXCLUDED.ultima_secuencia, actualizado_en = now()
  WHERE secuencias_proveedor.ultima_secuencia < EXCLUDED.ultima_secuencia`
+
+	// El alta del proveedor viene del ABM (ADR-015). Con el id ya presente se
+	// actualizan nombre y cuit; el COALESCE deja intacto lo que había cuando el
+	// evento no los trae, que es el caso de la importación de FAV.
+	sqlUpsertProveedor = `
+INSERT INTO proveedores (id, nombre, cuit) VALUES ($1, $2, $3)
+ON CONFLICT (id) DO UPDATE
+   SET nombre = COALESCE(NULLIF(EXCLUDED.nombre, ''), proveedores.nombre),
+       cuit   = COALESCE(NULLIF(EXCLUDED.cuit, ''), proveedores.cuit)`
+
+	// La baja del proveedor va después de borrar sus ofertas: la foreign key de
+	// ofertas no deja borrarlo antes.
+	sqlBorrarProveedor = `DELETE FROM proveedores WHERE id = $1`
+	sqlBorrarSecuencia = `DELETE FROM secuencias_proveedor WHERE proveedor_id = $1`
+
+	// Borra los productos tocados que quedaron sin ninguna oferta: es lo que
+	// hace que una baja del ABM desaparezca del ranking y del índice en lugar
+	// de quedar como un producto sin precio. El NOT EXISTS es la razón por la
+	// que esto se decide acá y no en el que publica: "sin ofertas" depende de
+	// todos los proveedores (ADR-015).
+	sqlBorrarProductosHuerfanos = `
+DELETE FROM productos p
+WHERE p.sku = ANY($1::text[])
+  AND NOT EXISTS (SELECT 1 FROM ofertas o WHERE o.producto_sku = p.sku)
+RETURNING p.sku`
 
 	sqlUpsertProductos = `
 INSERT INTO productos (sku, nombre, categoria, unidad)
@@ -85,6 +135,16 @@ func (r *Repo) AplicarListaPrecios(ctx context.Context, c ports.CambioListaPreci
 			return nil
 		}
 
+		// El proveedor va antes que la secuencia, y no solo antes que las
+		// ofertas: secuencias_proveedor también tiene una foreign key contra
+		// proveedores, así que con un proveedor nuevo del ABM la fila de la
+		// secuencia no se podría insertar todavía.
+		if c.ProveedorNombre != "" || c.ProveedorCUIT != "" {
+			if _, err := tx.Exec(ctx, sqlUpsertProveedor, c.ProveedorID, c.ProveedorNombre, c.ProveedorCUIT); err != nil {
+				return fmt.Errorf("upsert del proveedor: %w", err)
+			}
+		}
+
 		tag, err = tx.Exec(ctx, sqlAvanzarSecuencia, c.ProveedorID, c.Secuencia)
 		if err != nil {
 			return fmt.Errorf("avanzar secuencia: %w", err)
@@ -115,6 +175,31 @@ func (r *Repo) AplicarListaPrecios(ctx context.Context, c ports.CambioListaPreci
 				return fmt.Errorf("borrar ofertas ausentes: %w", err)
 			}
 		}
+		// Las bajas del ABM van al final, cuando ya se aplicaron todas las
+		// altas y bajas de ofertas: solo entonces se sabe qué productos
+		// quedaron sin ninguna.
+		if c.BorrarProductosSinOfertas && len(tocados) > 0 {
+			filas, err := tx.Query(ctx, sqlBorrarProductosHuerfanos, ordenados(tocados))
+			if err != nil {
+				return fmt.Errorf("borrar productos sin ofertas: %w", err)
+			}
+			// Los SKU borrados siguen contando como tocados: hay que sacarlos
+			// del índice.
+			if _, err := pgx.CollectRows(filas, pgx.RowTo[string]); err != nil {
+				return fmt.Errorf("borrar productos sin ofertas: %w", err)
+			}
+		}
+		if c.ProveedorBaja {
+			// La secuencia se va con el proveedor: la referencia. Lo que sigue
+			// protegiendo contra reprocesar es eventos_procesados, que es por
+			// evento_id y no se borra nunca (ADR-015).
+			if _, err := tx.Exec(ctx, sqlBorrarSecuencia, c.ProveedorID); err != nil {
+				return fmt.Errorf("borrar la secuencia del proveedor: %w", err)
+			}
+			if _, err := tx.Exec(ctx, sqlBorrarProveedor, c.ProveedorID); err != nil {
+				return fmt.Errorf("borrar el proveedor: %w", err)
+			}
+		}
 
 		res.Aplicado = true
 		res.SKUs = ordenados(tocados)
@@ -126,7 +211,7 @@ func (r *Repo) AplicarListaPrecios(ctx context.Context, c ports.CambioListaPreci
 		return nil
 	})
 	if err != nil {
-		return ports.ResultadoAplicacion{}, fmt.Errorf("aplicar lista de precios: %w", err)
+		return ports.ResultadoAplicacion{}, fmt.Errorf("aplicar lista de precios: %w", comoRechazo(err))
 	}
 	return res, nil
 }

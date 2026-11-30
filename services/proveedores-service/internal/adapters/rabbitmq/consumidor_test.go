@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
@@ -181,6 +182,8 @@ func TestLoQueNoSePuedeProcesarVaDirectoALaDLQ(t *testing.T) {
 	bajaVacia.Bajas = []string{" "}
 	sinSKU := datosValidos()
 	sinSKU.Productos[0].SKU = ""
+	bajaDeProveedorConOfertas := datosValidos()
+	bajaDeProveedorConOfertas.ProveedorBaja = true
 
 	casos := map[string][]byte{
 		"no es JSON":       []byte("esto no es JSON"),
@@ -196,6 +199,8 @@ func TestLoQueNoSePuedeProcesarVaDirectoALaDLQ(t *testing.T) {
 		"stock enorme":     sobreCrudo(t, mensajeria.TipoListaPreciosActualizada, 1, stockDeMas),
 		"baja vacía":       sobreCrudo(t, mensajeria.TipoListaPreciosActualizada, 1, bajaVacia),
 		"producto sin SKU": sobreCrudo(t, mensajeria.TipoListaPreciosActualizada, 1, sinSKU),
+		"baja de proveedor con ofertas": sobreCrudo(t, mensajeria.TipoListaPreciosActualizada, 1,
+			bajaDeProveedorConOfertas),
 	}
 	for nombre, cuerpo := range casos {
 		t.Run(nombre, func(t *testing.T) {
@@ -209,6 +214,72 @@ func TestLoQueNoSePuedeProcesarVaDirectoALaDLQ(t *testing.T) {
 				t.Error("no tenía que llegar a la base")
 			}
 		})
+	}
+}
+
+// Los datos del ABM (nombre y cuit del proveedor, baja de productos, baja del
+// proveedor) llegan traducidos al núcleo: es lo que le permite dar de alta un
+// proveedor que todavía no existe (ADR-015).
+func TestLosDatosDelABMLleganAlAplicador(t *testing.T) {
+	datos := datosValidos()
+	datos.Motivo = mensajeria.MotivoABM
+	datos.Proveedor = mensajeria.ProveedorEvento{ID: 12, Codigo: "andes", Nombre: "  Andes Solar SRL  ", CUIT: " 30-11111111-7 "}
+	datos.BorrarProductosSinOfertas = true
+
+	b := nuevoBanco()
+	r := &respuesta{}
+	b.consumidor.procesar(context.Background(), entrega(
+		sobreCrudo(t, mensajeria.TipoListaPreciosActualizada, 1, datos), r, nil))
+
+	if r.acks != 1 {
+		t.Fatalf("respuesta = %+v, quiero un Ack", r)
+	}
+	c := b.aplicador.recibido[0]
+	// Los espacios se recortan: un nombre con espacios al borde sería otro
+	// nombre para el UNIQUE de la tabla.
+	if c.ProveedorNombre != "Andes Solar SRL" || c.ProveedorCUIT != "30-11111111-7" {
+		t.Errorf("proveedor = %q / %q", c.ProveedorNombre, c.ProveedorCUIT)
+	}
+	if !c.BorrarProductosSinOfertas {
+		t.Error("el ABM pide limpiar los productos que quedan sin ofertas")
+	}
+	if c.ProveedorBaja {
+		t.Error("este evento no es una baja de proveedor")
+	}
+}
+
+func TestLaBajaDeProveedorLlegaAlAplicador(t *testing.T) {
+	datos := datosValidos()
+	datos.Motivo = mensajeria.MotivoABM
+	datos.ProveedorBaja = true
+	datos.Ofertas = nil
+	datos.Productos = nil
+
+	b := nuevoBanco()
+	r := &respuesta{}
+	b.consumidor.procesar(context.Background(), entrega(
+		sobreCrudo(t, mensajeria.TipoListaPreciosActualizada, 1, datos), r, nil))
+
+	if r.acks != 1 {
+		t.Fatalf("respuesta = %+v, quiero un Ack", r)
+	}
+	if c := b.aplicador.recibido[0]; !c.ProveedorBaja || !c.Completa {
+		t.Errorf("cambio = %+v: la baja retira el catálogo entero", c)
+	}
+}
+
+// Un cambio que la base rechaza por una restricción no se reintenta: va derecho
+// a la cola de fallidos. Reintentarlo tres veces no lo mejora y, mientras tanto,
+// la cola no avanza (prefetch 1).
+func TestUnCambioRechazadoPorLaBaseVaDirectoALaDLQ(t *testing.T) {
+	b := nuevoBanco()
+	b.aplicador.err = fmt.Errorf("aplicar lista de precios: %w: llave duplicada (23505)", ports.ErrCambioRechazado)
+	r := &respuesta{}
+	b.consumidor.procesar(context.Background(), entrega(
+		sobreCrudo(t, mensajeria.TipoListaPreciosActualizada, 1, datosValidos()), r, nil))
+
+	if r.nacks != 1 || r.requeue || r.acks != 0 {
+		t.Errorf("respuesta = %+v, quiero Nack sin reencolar", r)
 	}
 }
 
