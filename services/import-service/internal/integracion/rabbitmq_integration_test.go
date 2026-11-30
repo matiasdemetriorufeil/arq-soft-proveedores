@@ -76,7 +76,7 @@ func canal(t *testing.T) *amqp.Channel {
 func publicarUno(t *testing.T) mensajeria.Sobre {
 	t.Helper()
 	sobre, err := mensajeria.NuevoSobre(context.Background(), mensajeria.TipoListaPreciosActualizada, 1, time.Now(),
-		mensajeria.ListaPreciosActualizada{ImportacionID: "imp-test", Secuencia: 1})
+		"req-integracion", mensajeria.ListaPreciosActualizada{ImportacionID: "imp-test", Secuencia: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestPasadoElLimiteDeEntregasVaALaColaDeFallidos(t *testing.T) {
 func TestSinBrokerPublicarDevuelveErrorYNoCuelga(t *testing.T) {
 	p := mensajeria.NuevoPublicador("amqp://guest:guest@127.0.0.1:1/")
 	inicio := time.Now()
-	sobre, _ := mensajeria.NuevoSobre(context.Background(), "T", 1, time.Now(), map[string]int{})
+	sobre, _ := mensajeria.NuevoSobre(context.Background(), "T", 1, time.Now(), "", map[string]int{})
 	if err := p.Publicar(context.Background(), mensajeria.ClaveListaPrecios, sobre); err == nil {
 		t.Fatal("publicar sin broker tenía que fallar")
 	}
@@ -172,7 +172,7 @@ func TestSinBrokerPublicarDevuelveErrorYNoCuelga(t *testing.T) {
 
 func TestUnMensajeSinColaNoCuentaComoPublicado(t *testing.T) {
 	canal(t)
-	sobre, _ := mensajeria.NuevoSobre(context.Background(), "T", 1, time.Now(), map[string]int{})
+	sobre, _ := mensajeria.NuevoSobre(context.Background(), "T", 1, time.Now(), "", map[string]int{})
 	p := mensajeria.NuevoPublicador(urlBroker)
 	defer p.Cerrar()
 	err := p.Publicar(context.Background(), "clave.sin.ninguna.cola", sobre)

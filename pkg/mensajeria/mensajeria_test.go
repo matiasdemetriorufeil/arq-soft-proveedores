@@ -1,6 +1,7 @@
 package mensajeria
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,16 +16,21 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-func TestNuevoSobreLlevaIDTipoYTraceparent(t *testing.T) {
+func TestNuevoSobreLlevaIDTipoTraceparentYRequestID(t *testing.T) {
 	otel.SetTextMapPropagator(propagation.TraceContext{})
 	tp := sdktrace.NewTracerProvider()
 	ctx, span := tp.Tracer("test").Start(context.Background(), "publicar")
 	defer span.End()
 
 	ocurrido := time.Date(2026, 11, 4, 12, 0, 0, 0, time.FixedZone("ART", -3*3600))
-	s, err := NuevoSobre(ctx, TipoListaPreciosActualizada, 1, ocurrido, map[string]int{"a": 1})
+	s, err := NuevoSobre(ctx, TipoListaPreciosActualizada, 1, ocurrido, "req-de-prueba", map[string]int{"a": 1})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// El id de correlación viaja en el sobre: es lo que deja encontrar, con un
+	// solo valor, la línea del que publicó y la del que consumió.
+	if s.RequestID != "req-de-prueba" {
+		t.Errorf("request_id = %q, quiero %q", s.RequestID, "req-de-prueba")
 	}
 	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(s.EventoID) {
 		t.Errorf("evento_id no es un UUID v4: %q", s.EventoID)
@@ -46,12 +52,24 @@ func TestNuevoSobreLlevaIDTipoYTraceparent(t *testing.T) {
 
 func TestNuevoSobreSinSpanNoInventaTraceparent(t *testing.T) {
 	otel.SetTextMapPropagator(propagation.TraceContext{})
-	s, err := NuevoSobre(context.Background(), "X", 1, time.Now(), struct{}{})
+	s, err := NuevoSobre(context.Background(), "X", 1, time.Now(), "", struct{}{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if s.Traceparent != "" {
 		t.Errorf("traceparent = %q, quiero vacío", s.Traceparent)
+	}
+	// Un evento de un ciclo de fondo sin identificar no lleva request_id, y el
+	// campo tiene que quedar fuera del JSON en vez de salir vacío.
+	if s.RequestID != "" {
+		t.Errorf("request_id = %q, quiero vacío", s.RequestID)
+	}
+	crudo, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(crudo, []byte("request_id")) {
+		t.Errorf("el sobre serializado no tendría que traer request_id: %s", crudo)
 	}
 }
 

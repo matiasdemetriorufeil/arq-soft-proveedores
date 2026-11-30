@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/pkg/mensajeria"
+	"github.com/matiasdemetriorufeil/arq-soft-proveedores/pkg/observabilidad"
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/services/proveedores-service/internal/ports"
 )
 
@@ -145,10 +146,18 @@ func (c *Consumidor) procesar(ctx context.Context, d amqp.Delivery) {
 		return
 	}
 
+	// El id de correlación del sobre entra al contexto antes de abrir el span:
+	// de ahí lo toma el logger para todas las líneas de este evento, así que la
+	// del gateway, la del que publicó y la del que consume se encuentran con un
+	// solo valor (ADR-011).
+	ctx = observabilidad.ConRequestID(ctx, sobre.RequestID)
 	spanCtx, span := c.tracer.Start(sobre.ContextoDeTraza(ctx), "consumir "+sobre.Tipo,
 		trace.WithSpanKind(trace.SpanKindConsumer),
 		trace.WithAttributes(attribute.String("evento_id", sobre.EventoID)))
 	defer span.End()
+	if sobre.RequestID != "" {
+		span.SetAttributes(attribute.String("request_id", sobre.RequestID))
+	}
 
 	cambio, err := leerCambio(sobre)
 	if err != nil {

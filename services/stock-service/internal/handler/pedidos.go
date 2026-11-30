@@ -25,10 +25,10 @@ func (h *handler) enviarPedido(w http.ResponseWriter, r *http.Request) {
 		escribirProblema(w, r, http.StatusConflict, CodigoPedidoRechazado, err.Error())
 	case errors.As(err, &fallo) && fallo.Reintentable:
 		// La orden sigue en BORRADOR y el ciclo reintenta con la misma clave.
-		LoggerDe(r.Context()).Warn("FAV no aceptó el pedido; se reintenta", "orden", r.PathValue("id"), "error", err.Error())
+		LoggerDe(r.Context()).WarnContext(r.Context(), "FAV no aceptó el pedido; se reintenta", "orden", r.PathValue("id"), "error", err.Error())
 		escribirProblema(w, r, http.StatusServiceUnavailable, CodigoProveedorNoDisponible, fallo.Motivo)
 	case errors.As(err, &fallo):
-		LoggerDe(r.Context()).Warn("FAV rechazó el pedido", "orden", r.PathValue("id"), "error", err.Error())
+		LoggerDe(r.Context()).WarnContext(r.Context(), "FAV rechazó el pedido", "orden", r.PathValue("id"), "error", err.Error())
 		escribirProblema(w, r, http.StatusConflict, CodigoPedidoRechazado, fallo.Motivo)
 	default:
 		h.escribirErrorDeOrden(w, r, err)
@@ -47,7 +47,7 @@ func (h *handler) webhookFAV(w http.ResponseWriter, r *http.Request) {
 	// 1. La firma, antes de confiar en nada del cuerpo. Con 401, FAV no
 	// reintenta: un aviso con firma mala no se va a arreglar solo.
 	if err := fav.VerificarFirma(h.secreto, r.Header.Get("X-FAV-Firma"), cuerpo, h.ahora()); err != nil {
-		LoggerDe(r.Context()).Warn("aviso de FAV rechazado", "error", err.Error(),
+		LoggerDe(r.Context()).WarnContext(r.Context(), "aviso de FAV rechazado", "error", err.Error(),
 			"evento_id", r.Header.Get("X-FAV-Evento-Id"))
 		escribirProblema(w, r, http.StatusUnauthorized, CodigoFirmaInvalida, err.Error())
 		return

@@ -73,7 +73,7 @@ func almacenNuevo(t *testing.T) *mongo.Almacen {
 func importacionConEvento(t *testing.T, sec int64, terminada time.Time) sincronizacion.Importacion {
 	t.Helper()
 	sobre, err := mensajeria.NuevoSobre(context.Background(), mensajeria.TipoListaPreciosActualizada, 1, terminada,
-		map[string]int64{"secuencia": sec})
+		"req-integracion", map[string]int64{"secuencia": sec})
 	if err != nil {
 		t.Fatal(err)
 	}

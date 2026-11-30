@@ -3,6 +3,8 @@ package gateway
 import (
 	"encoding/json"
 	"net/http"
+
+	"github.com/matiasdemetriorufeil/arq-soft-proveedores/pkg/observabilidad"
 )
 
 // Códigos de error. NO_AUTORIZADO y NO_DISPONIBLE son los del contrato de la
@@ -28,7 +30,9 @@ const (
 	tipoProblemaBase   = "https://github.com/matiasdemetriorufeil/arq-soft-proveedores/blob/main/docs/contracts/README.md#"
 	contentTypeProblem = "application/problem+json"
 	contentTypeJSON    = "application/json"
-	headerRequestID    = "X-Request-ID"
+	// El nombre del header lo define el paquete compartido: es el mismo en los
+	// cuatro servicios y no puede divergir en una copia local.
+	headerRequestID    = observabilidad.HeaderRequestID
 	headerAPIKey       = "X-API-Key"
 )
 

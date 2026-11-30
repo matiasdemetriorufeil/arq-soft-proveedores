@@ -142,8 +142,10 @@ func run(log *slog.Logger) error {
 		Proveedor: mensajeria.ProveedorEvento{ID: cfg.proveedorID, Codigo: "fav", Nombre: "FAV (tienda de ropa)"},
 		Reglas:    dominio.ReglasFAV(cfg.flete),
 		// otelhttp agrega el traceparent a la llamada: la traza de la
-		// sincronización muestra cuánto tardó FAV.
-		Fuente:  fav.NuevoCliente(cfg.favURL, cfg.favClave, otelhttp.NewTransport(http.DefaultTransport)),
+		// sincronización muestra cuánto tardó FAV. El transporte compartido
+		// agrega el X-Request-ID del contexto, que es el id con el que la
+		// vuelta se busca en los logs de los dos lados (ADR-011).
+		Fuente:  fav.NuevoCliente(cfg.favURL, cfg.favClave, otelhttp.NewTransport(observabilidad.TransporteConRequestID(http.DefaultTransport))),
 		Breaker: resiliencia.NuevoBreaker(fallasParaAbrir, esperaBreaker(cfg.intervalo), nil),
 		Almacen: almacen,
 		Pub:     pub,
@@ -190,13 +192,17 @@ func esperaBreaker(intervalo time.Duration) time.Duration {
 	return time.Duration(intervalosAbierto)*intervalo + intervalo/2
 }
 
-// cicloSincronizacion sincroniza al arrancar y después cada intervalo.
+// cicloSincronizacion sincroniza al arrancar y después cada intervalo. Cada
+// vuelta arranca con su propio id de correlación: no nace de una request, así
+// que si no se le pusiera uno, ni la llamada a FAV ni el evento que publica se
+// podrían atar a la vuelta que los originó (ADR-011).
 func cicloSincronizacion(ctx context.Context, log *slog.Logger, s *sincronizacion.Sincronizador, intervalo time.Duration) {
 	t := time.NewTicker(intervalo)
 	defer t.Stop()
 	for {
-		if _, err := s.Sincronizar(ctx); err != nil && ctx.Err() == nil {
-			log.ErrorContext(ctx, "la sincronización no pudo guardar en MongoDB", "error", err.Error())
+		vuelta := observabilidad.ConRequestID(ctx, observabilidad.NuevoRequestID())
+		if _, err := s.Sincronizar(vuelta); err != nil && ctx.Err() == nil {
+			log.ErrorContext(vuelta, "la sincronización no pudo guardar en MongoDB", "error", err.Error())
 		}
 		select {
 		case <-ctx.Done():
@@ -214,7 +220,7 @@ func cicloOutbox(ctx context.Context, s *sincronizacion.Sincronizador) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.PublicarPendientes(ctx)
+			s.PublicarPendientes(observabilidad.ConRequestID(ctx, observabilidad.NuevoRequestID()))
 		}
 	}
 }

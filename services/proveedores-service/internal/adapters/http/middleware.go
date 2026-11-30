@@ -2,31 +2,29 @@ package http
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/subtle"
-	"encoding/hex"
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/matiasdemetriorufeil/arq-soft-proveedores/pkg/observabilidad"
 )
 
 type ctxKey int
 
 const (
-	ctxRequestID ctxKey = iota
-	ctxLogger
+	ctxLogger ctxKey = iota
 )
 
 // statusClienteCerro se registra (no se envía) cuando el cliente cancela la
 // request antes de recibir respuesta; sigue la convención 499 de nginx.
 const statusClienteCerro = 499
 
-// maxLongitudRequestID evita que un cliente inyecte valores enormes en los logs.
-const maxLongitudRequestID = 128
-
+// El id de correlación entra por el header que puso el gateway y se guarda en
+// el contexto compartido: de ahí lo leen el problem+json y cualquier llamada
+// saliente, sin que este paquete tenga que pasarlo a mano (ADR-011).
 func requestIDDe(ctx context.Context) string {
-	id, _ := ctx.Value(ctxRequestID).(string)
-	return id
+	return observabilidad.RequestIDDe(ctx)
 }
 
 // LoggerDe devuelve el logger de la request (con request_id) o el default.
@@ -35,24 +33,6 @@ func LoggerDe(ctx context.Context) *slog.Logger {
 		return l
 	}
 	return slog.Default()
-}
-
-func nuevoRequestID() string {
-	b := make([]byte, 16)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
-}
-
-func requestIDValido(id string) bool {
-	if id == "" || len(id) > maxLongitudRequestID {
-		return false
-	}
-	for _, c := range id {
-		if c < 0x21 || c > 0x7e { // solo ASCII imprimible sin espacios
-			return false
-		}
-	}
-	return true
 }
 
 type respuestaConEstado struct {
@@ -81,13 +61,15 @@ func conRequestLog(base *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		inicio := time.Now()
 		id := r.Header.Get(headerRequestID)
-		if !requestIDValido(id) {
-			id = nuevoRequestID()
+		if !observabilidad.RequestIDValido(id) {
+			id = observabilidad.NuevoRequestID()
 		}
 		w.Header().Set(headerRequestID, id)
 
-		log := base.With("request_id", id)
-		ctx := context.WithValue(r.Context(), ctxRequestID, id)
+		// El `request_id` lo agrega el handler del logger a partir del
+		// contexto, así que no hace falta un With por request.
+		log := base
+		ctx := observabilidad.ConRequestID(r.Context(), id)
 		ctx = context.WithValue(ctx, ctxLogger, log)
 
 		rw := &respuestaConEstado{ResponseWriter: w}

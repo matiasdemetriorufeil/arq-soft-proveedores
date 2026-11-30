@@ -24,19 +24,31 @@ import (
 // Sobre es el formato común de todos los eventos (ADR-005). Los datos propios
 // de cada evento van en Datos; el resto lo necesita cualquier consumidor para
 // deduplicar (EventoID), elegir cómo leer los datos (Tipo y Version) y seguir
-// la traza (Traceparent).
+// la comunicación: la traza distribuida con Traceparent y los logs con
+// RequestID.
 type Sobre struct {
-	EventoID    string          `json:"evento_id"`
-	Tipo        string          `json:"tipo"`
-	Version     int             `json:"version"`
-	OcurridoEn  time.Time       `json:"ocurrido_en"`
-	Traceparent string          `json:"traceparent,omitempty"`
-	Datos       json.RawMessage `json:"datos"`
+	EventoID   string    `json:"evento_id"`
+	Tipo       string    `json:"tipo"`
+	Version    int       `json:"version"`
+	OcurridoEn time.Time `json:"ocurrido_en"`
+	// Traceparent continúa la traza de W3C: el span del consumidor queda como
+	// hijo del que publicó.
+	Traceparent string `json:"traceparent,omitempty"`
+	// RequestID es el id de correlación de la request que originó el evento
+	// (el `X-Request-ID` que resolvió el gateway). Viaja en el sobre porque es
+	// lo que permite buscar, con un solo valor, la línea del gateway, la del
+	// que publicó y la del que consumió. Va vacío cuando el evento no nace de
+	// una request sino de un ciclo de fondo que no se identificó.
+	RequestID string          `json:"request_id,omitempty"`
+	Datos     json.RawMessage `json:"datos"`
 }
 
-// NuevoSobre arma el sobre de un evento con un id nuevo y el traceparent del
-// span que esté en ctx, así el consumidor continúa la misma traza.
-func NuevoSobre(ctx context.Context, tipo string, version int, ocurridoEn time.Time, datos any) (Sobre, error) {
+// NuevoSobre arma el sobre de un evento con un id nuevo, el traceparent del
+// span que esté en ctx —así el consumidor continúa la misma traza— y el id de
+// correlación que se le pase. requestID es un parámetro y no se lee del
+// contexto para que mensajeria no dependa del paquete de observabilidad: quien
+// publica lo saca de su contexto con observabilidad.RequestIDDe.
+func NuevoSobre(ctx context.Context, tipo string, version int, ocurridoEn time.Time, requestID string, datos any) (Sobre, error) {
 	crudo, err := json.Marshal(datos)
 	if err != nil {
 		return Sobre{}, fmt.Errorf("serializar datos de %s: %w", tipo, err)
@@ -49,6 +61,7 @@ func NuevoSobre(ctx context.Context, tipo string, version int, ocurridoEn time.T
 		Version:     version,
 		OcurridoEn:  ocurridoEn.UTC(),
 		Traceparent: carrier.Get("traceparent"),
+		RequestID:   requestID,
 		Datos:       crudo,
 	}, nil
 }

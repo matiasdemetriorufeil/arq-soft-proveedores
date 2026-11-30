@@ -35,7 +35,7 @@ func (h *handler) buscar(w http.ResponseWriter, r *http.Request) {
 	case err != nil && r.Context().Err() != nil:
 		return // el cliente canceló la request
 	case err != nil:
-		LoggerDe(r.Context()).Error("falla al buscar productos", "error", err.Error())
+		LoggerDe(r.Context()).ErrorContext(r.Context(), "falla al buscar productos", "error", err.Error())
 		escribirProblema(w, r, http.StatusServiceUnavailable, CodigoNoDisponible,
 			"la búsqueda no está disponible; reintentar más tarde")
 		return

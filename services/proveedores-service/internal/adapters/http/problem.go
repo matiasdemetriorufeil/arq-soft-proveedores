@@ -3,6 +3,8 @@ package http
 import (
 	"encoding/json"
 	"net/http"
+
+	"github.com/matiasdemetriorufeil/arq-soft-proveedores/pkg/observabilidad"
 )
 
 // Códigos de error del contrato.
@@ -14,7 +16,7 @@ const (
 	tipoProblemaBase           = "https://github.com/matiasdemetriorufeil/arq-soft-proveedores/blob/main/docs/contracts/README.md#"
 	contentTypeProblem         = "application/problem+json"
 	contentTypeJSON            = "application/json"
-	headerRequestID            = "X-Request-ID"
+	headerRequestID            = observabilidad.HeaderRequestID
 	headerAPIKey               = "X-API-Key"
 )
 

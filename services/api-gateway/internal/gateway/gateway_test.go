@@ -18,6 +18,8 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/matiasdemetriorufeil/arq-soft-proveedores/pkg/observabilidad"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -110,7 +112,9 @@ type handlerQueEspia struct {
 
 func nuevoEspia() *handlerQueEspia {
 	buf := &bytes.Buffer{}
-	return &handlerQueEspia{Handler: slog.NewJSONHandler(buf, nil), buf: buf}
+	// Con el handler de correlación, igual que el logger real del servicio: el
+	// request_id no lo pone cada llamada sino este envoltorio, desde el contexto.
+	return &handlerQueEspia{Handler: observabilidad.ConCorrelacion(slog.NewJSONHandler(buf, nil)), buf: buf}
 }
 
 func (h *handlerQueEspia) Handle(ctx context.Context, r slog.Record) error {
@@ -332,7 +336,7 @@ func TestSinRequestIDSeGeneraDe32Hex(t *testing.T) {
 		"ausente":      {headerAPIKey: apiKeyValida},
 		"vacío":        {headerAPIKey: apiKeyValida, headerRequestID: ""},
 		"con espacios": {headerAPIKey: apiKeyValida, headerRequestID: "con espacios"},
-		"larguísimo":   {headerAPIKey: apiKeyValida, headerRequestID: strings.Repeat("a", maxLongitudRequestID+1)},
+		"larguísimo":   {headerAPIKey: apiKeyValida, headerRequestID: strings.Repeat("a", observabilidad.MaxLongitudRequestID+1)},
 	} {
 		t.Run(nombre, func(t *testing.T) {
 			rec := pedir(h, rutaDePrueba, headers)

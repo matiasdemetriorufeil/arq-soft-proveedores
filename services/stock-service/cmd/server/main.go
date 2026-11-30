@@ -201,13 +201,15 @@ func run(log *slog.Logger) error {
 	svc := service.NuevoServicio(repo)
 
 	// El cliente de proveedores-service se le inyecta al servicio como una
-	// interfaz: la capa de negocio no conoce el transporte. El transporte es el
-	// de otelhttp para que la llamada salga con traceparent y aparezca en la
-	// misma traza del ciclo en Jaeger.
+	// interfaz: la capa de negocio no conoce el transporte. El transporte lleva
+	// las dos formas de seguir la comunicación: otelhttp pone el `traceparent`
+	// —así la llamada aparece en la misma traza en Jaeger— y el transporte
+	// compartido reenvía el `X-Request-ID` del contexto, que es el id que
+	// aparece igual en los logs de los dos servicios (ADR-011).
 	var cliente service.ClienteProveedores
 	if cfg.proveedoresURL != "" {
 		cliente = proveedores.NuevoCliente(cfg.proveedoresURL, cfg.proveedoresAPIKey,
-			otelhttp.NewTransport(proveedores.TransportePropio()))
+			otelhttp.NewTransport(observabilidad.TransporteConRequestID(proveedores.TransportePropio())))
 	} else {
 		log.Warn("reposición automática apagada: falta PROVEEDORES_URL; " +
 			"las consultas y transiciones de órdenes siguen disponibles")
@@ -221,7 +223,8 @@ func run(log *slog.Logger) error {
 	if cfg.favURL != "" {
 		svcOrdenes.UsarProveedorFAV(cfg.favProveedorID, "FAV (tienda de ropa)")
 		svcPedidos = service.NuevoServicioPedidos(repo,
-			fav.NuevoCliente(cfg.favURL, cfg.favAPIKey, otelhttp.NewTransport(http.DefaultTransport)))
+			fav.NuevoCliente(cfg.favURL, cfg.favAPIKey,
+				otelhttp.NewTransport(observabilidad.TransporteConRequestID(http.DefaultTransport))))
 		log.Info("pedidos a FAV activos; el estado se sigue con GET /v1/pedidos/{pedidoId} cada vuelta",
 			"intervalo", cfg.intervaloPedidos.String())
 		go correrCicloDePedidos(ctx, log, svcPedidos, cfg.intervaloPedidos)
@@ -320,14 +323,19 @@ func correrCicloDeReposicion(ctx context.Context, log *slog.Logger,
 	}
 }
 
+// unaVueltaDeReposicion corre el ciclo con su propio id de correlación: la
+// vuelta no nace de una request, así que si no se le pusiera uno, las llamadas
+// que hace a proveedores-service no se podrían atar a la línea de log que las
+// originó (ADR-011).
 func unaVueltaDeReposicion(ctx context.Context, log *slog.Logger, svc *service.ServicioOrdenes) {
 	inicio := time.Now()
+	ctx = conCorrelacionPropia(ctx)
 	res, err := svc.CicloDeReposicion(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
 			return // apagado: no es una falla del ciclo
 		}
-		log.Error("el ciclo de reposición falló", "error", err.Error())
+		log.ErrorContext(ctx, "el ciclo de reposición falló", "error", err.Error())
 		return
 	}
 	nivel := slog.LevelInfo
@@ -371,14 +379,15 @@ func correrCicloDePedidos(ctx context.Context, log *slog.Logger, svc *service.Se
 }
 
 func unaVueltaDePedidos(ctx context.Context, log *slog.Logger, svc *service.ServicioPedidos, conSeguimiento bool) {
+	ctx = conCorrelacionPropia(ctx)
 	env, err := svc.EnviarPendientes(ctx)
 	if err != nil && ctx.Err() == nil {
-		log.Error("no se pudieron enviar los pedidos a FAV", "error", err.Error())
+		log.ErrorContext(ctx, "no se pudieron enviar los pedidos a FAV", "error", err.Error())
 	}
 	var seg service.ResumenPedidos
 	if conSeguimiento {
 		if seg, err = svc.Seguimiento(ctx); err != nil && ctx.Err() == nil {
-			log.Error("la consulta de respaldo a FAV falló", "error", err.Error())
+			log.ErrorContext(ctx, "la consulta de respaldo a FAV falló", "error", err.Error())
 		}
 	}
 	if ctx.Err() != nil || env.Enviadas+env.Fallidas+seg.Seguidas == 0 {
@@ -395,6 +404,14 @@ func unaVueltaDePedidos(ctx context.Context, log *slog.Logger, svc *service.Serv
 		slog.Int("cambiaron", seg.Cambiadas),
 		slog.Any("problemas", append(env.Problemas, seg.Problemas...)),
 	)
+}
+
+// conCorrelacionPropia le da a un trabajo de fondo un id de correlación nuevo,
+// igual que haría el middleware con una request: es lo que hace que la vuelta
+// del ciclo, sus líneas de log y las llamadas que salen de ella compartan el
+// mismo `request_id`. El logger lo lee del contexto por su cuenta.
+func conCorrelacionPropia(ctx context.Context) context.Context {
+	return observabilidad.ConRequestID(ctx, observabilidad.NuevoRequestID())
 }
 
 // migrarConReintentos tolera que Postgres todavía esté arrancando (por

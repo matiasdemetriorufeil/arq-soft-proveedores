@@ -150,7 +150,7 @@ func producto(sku string) mensajeria.ProductoEvento {
 
 func publicar(t *testing.T, datos mensajeria.ListaPreciosActualizada) mensajeria.Sobre {
 	t.Helper()
-	s, err := mensajeria.NuevoSobre(context.Background(), mensajeria.TipoListaPreciosActualizada, 1, time.Now(), datos)
+	s, err := mensajeria.NuevoSobre(context.Background(), mensajeria.TipoListaPreciosActualizada, 1, time.Now(), "req-integracion", datos)
 	if err != nil {
 		t.Fatal(err)
 	}

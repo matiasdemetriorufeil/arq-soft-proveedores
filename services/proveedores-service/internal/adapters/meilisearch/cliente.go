@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
 
+	"github.com/matiasdemetriorufeil/arq-soft-proveedores/pkg/observabilidad"
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/services/proveedores-service/internal/ports"
 )
 
@@ -66,7 +67,13 @@ func NuevoCliente(base, clave, indice string) *Cliente {
 		base:   strings.TrimRight(base, "/"),
 		clave:  clave,
 		indice: indice,
-		http:   &http.Client{Timeout: timeoutHTTP},
+		// El transporte propaga el id de correlación: así las escrituras del
+		// índice quedan atadas al evento que las originó, que es el salto que
+		// faltaba para seguir un cambio de punta a punta (ADR-011).
+		http: &http.Client{
+			Timeout:   timeoutHTTP,
+			Transport: observabilidad.TransporteConRequestID(nil),
+		},
 	}
 }
 

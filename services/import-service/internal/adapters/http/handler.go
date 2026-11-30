@@ -64,7 +64,7 @@ func NuevoHandler(s Sincronizador, salud Salud, log *slog.Logger) http.Handler {
 		}
 		escribirJSON(w, http.StatusOK, res)
 	})
-	return mux
+	return conRequestLog(log, mux)
 }
 
 func escribirJSON(w http.ResponseWriter, status int, v any) {

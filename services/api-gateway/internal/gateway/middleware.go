@@ -2,8 +2,6 @@ package gateway
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"log/slog"
 	"net/http"
 	"time"
@@ -13,13 +11,14 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/matiasdemetriorufeil/arq-soft-proveedores/pkg/observabilidad"
 )
 
 type ctxKey int
 
 const (
-	ctxRequestID ctxKey = iota
-	ctxLogger
+	ctxLogger ctxKey = iota
 	ctxIntento
 	ctxIdentidad
 )
@@ -32,12 +31,12 @@ const nombreTracer = "github.com/matiasdemetriorufeil/arq-soft-proveedores/servi
 // de recibir respuesta; sigue la convención 499 de nginx, igual que el servicio.
 const statusClienteCerro = 499
 
-// maxLongitudRequestID evita que un cliente inyecte valores enormes en los logs.
-const maxLongitudRequestID = 128
-
+// El id de correlación lo resuelve este servicio —es la entrada del sistema— y
+// de acá en adelante lo propaga todo el mundo. Las piezas son del paquete
+// compartido para que los cuatro servicios usen el mismo header, el mismo
+// formato y la misma validación (ADR-011).
 func requestIDDe(ctx context.Context) string {
-	id, _ := ctx.Value(ctxRequestID).(string)
-	return id
+	return observabilidad.RequestIDDe(ctx)
 }
 
 // LoggerDe devuelve el logger de la request (con request_id) o el default.
@@ -46,26 +45,6 @@ func LoggerDe(ctx context.Context) *slog.Logger {
 		return l
 	}
 	return slog.Default()
-}
-
-// nuevoRequestID usa el mismo criterio que proveedores-service: 16 bytes al
-// azar en hexadecimal, 32 caracteres.
-func nuevoRequestID() string {
-	b := make([]byte, 16)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
-}
-
-func requestIDValido(id string) bool {
-	if id == "" || len(id) > maxLongitudRequestID {
-		return false
-	}
-	for _, c := range id {
-		if c < 0x21 || c > 0x7e { // solo ASCII imprimible sin espacios
-			return false
-		}
-	}
-	return true
 }
 
 type respuestaConEstado struct {
@@ -119,8 +98,8 @@ func conObservabilidad(base *slog.Logger, m *metricas, next http.Handler) http.H
 		defer span.End()
 
 		id := r.Header.Get(headerRequestID)
-		if !requestIDValido(id) {
-			id = nuevoRequestID()
+		if !observabilidad.RequestIDValido(id) {
+			id = observabilidad.NuevoRequestID()
 		}
 		// Se devuelve siempre, también en los errores: es la forma que tiene el
 		// cliente de encontrar su request en los logs y en Jaeger.
@@ -131,8 +110,11 @@ func conObservabilidad(base *slog.Logger, m *metricas, next http.Handler) http.H
 			attribute.String("url.path", r.URL.Path),
 		)
 
-		log := base.With("request_id", id)
-		ctx = context.WithValue(ctx, ctxRequestID, id)
+		// El `request_id` no se agrega con With: el handler del logger lo saca
+		// del contexto y lo pone en toda línea que se emita con él, también en
+		// las de los paquetes que no tienen este logger a mano.
+		log := base
+		ctx = observabilidad.ConRequestID(ctx, id)
 		ctx = context.WithValue(ctx, ctxLogger, log)
 
 		rw := &respuestaConEstado{ResponseWriter: w}

@@ -75,6 +75,31 @@ func TestLoggerSinSpanNoInventaIds(t *testing.T) {
 	}
 }
 
+// El camino que usan los cuatro servicios: nadie pasa el id por atributo, está
+// en el contexto y lo agrega el handler. Es lo que hace que también queden
+// correlacionadas las líneas de un consumidor de eventos o de un ciclo de fondo,
+// donde no hay ninguna request de la que colgar un With.
+func TestLoggerPoneElRequestIDDelContexto(t *testing.T) {
+	ctx := ConRequestID(context.Background(), "req-abc")
+
+	var buf bytes.Buffer
+	nuevoLoggerEn(&buf, "import-service").InfoContext(ctx, "evento publicado")
+
+	linea := unaLinea(t, &buf)
+	if linea["request_id"] != "req-abc" {
+		t.Errorf("request_id = %v; se esperaba req-abc", linea["request_id"])
+	}
+}
+
+func TestLoggerSinRequestIDNoAgregaElCampo(t *testing.T) {
+	var buf bytes.Buffer
+	nuevoLoggerEn(&buf, "import-service").InfoContext(context.Background(), "arrancando")
+
+	if _, hay := unaLinea(t, &buf)["request_id"]; hay {
+		t.Error("una línea sin id de correlación no tiene que traer request_id vacío")
+	}
+}
+
 // El logger de una request se arma con With("request_id", ...): eso no puede
 // romper la correlación, porque es justamente la línea que se busca en Jaeger.
 func TestLoggerDerivadoConWithSigueCorrelacionando(t *testing.T) {

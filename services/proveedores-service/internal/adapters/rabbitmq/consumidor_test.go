@@ -12,8 +12,12 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/pkg/mensajeria"
+	"github.com/matiasdemetriorufeil/arq-soft-proveedores/pkg/observabilidad"
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/services/proveedores-service/internal/ports"
 )
+
+// requestIDPrueba es el id de correlación que llevan los sobres de los tests.
+const requestIDPrueba = "req-de-prueba"
 
 // respuesta registra qué le contestó el consumidor al broker.
 type respuesta struct {
@@ -33,10 +37,15 @@ type aplicadorFalso struct {
 	res      ports.ResultadoAplicacion
 	err      error
 	recibido []ports.CambioListaPrecios
+	// requestIDs son los ids de correlación que venían en el contexto de cada
+	// llamada: es cómo se verifica que el id del sobre llega al aplicador y, de
+	// ahí, a las líneas de log del consumidor.
+	requestIDs []string
 }
 
-func (a *aplicadorFalso) AplicarListaPrecios(_ context.Context, c ports.CambioListaPrecios) (ports.ResultadoAplicacion, error) {
+func (a *aplicadorFalso) AplicarListaPrecios(ctx context.Context, c ports.CambioListaPrecios) (ports.ResultadoAplicacion, error) {
 	a.recibido = append(a.recibido, c)
+	a.requestIDs = append(a.requestIDs, observabilidad.RequestIDDe(ctx))
 	return a.res, a.err
 }
 
@@ -90,7 +99,7 @@ func datosValidos() mensajeria.ListaPreciosActualizada {
 
 func sobreCrudo(t *testing.T, tipo string, version int, datos any) []byte {
 	t.Helper()
-	s, err := mensajeria.NuevoSobre(context.Background(), tipo, version, time.Now(), datos)
+	s, err := mensajeria.NuevoSobre(context.Background(), tipo, version, time.Now(), requestIDPrueba, datos)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,6 +135,19 @@ func TestEventoValidoSeAplicaInvalidaAvisaYConfirma(t *testing.T) {
 	}
 	if len(b.invalidador.skus) != 1 || b.aviso.avisos != 1 {
 		t.Errorf("invalidados = %v, avisos = %d", b.invalidador.skus, b.aviso.avisos)
+	}
+}
+
+// El id de correlación del sobre tiene que quedar en el contexto con el que se
+// procesa el evento: es de ahí que lo toma el logger, y sin eso el id viaja en
+// el sobre pero no aparece en ninguna línea del consumidor (ADR-011).
+func TestElRequestIDDelSobreEntraAlContexto(t *testing.T) {
+	b := nuevoBanco()
+	b.consumidor.procesar(context.Background(), entrega(
+		sobreCrudo(t, mensajeria.TipoListaPreciosActualizada, 1, datosValidos()), &respuesta{}, nil))
+
+	if got := b.aplicador.requestIDs[0]; got != requestIDPrueba {
+		t.Errorf("request_id en el contexto = %q, quiero %q", got, requestIDPrueba)
 	}
 }
 

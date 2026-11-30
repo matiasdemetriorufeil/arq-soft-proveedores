@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/pkg/mensajeria"
+	"github.com/matiasdemetriorufeil/arq-soft-proveedores/pkg/observabilidad"
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/services/import-service/internal/dominio"
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/services/import-service/internal/fav"
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/services/import-service/internal/resiliencia"
@@ -285,8 +286,12 @@ func (s *Sincronizador) retirarSiVencio(ctx context.Context) (*Importacion, erro
 }
 
 func (s *Sincronizador) guardarConEvento(ctx context.Context, imp *Importacion, datos mensajeria.ListaPreciosActualizada) error {
+	// El id de correlación entra al sobre: es lo que permite buscar el mismo
+	// valor en la línea de esta importación y en la del consumidor que la
+	// aplicó, del otro lado de la cola (ADR-011).
 	sobre, err := mensajeria.NuevoSobre(ctx, mensajeria.TipoListaPreciosActualizada,
-		mensajeria.VersionListaPreciosActualizada, imp.TerminadaEn, datos)
+		mensajeria.VersionListaPreciosActualizada, imp.TerminadaEn,
+		observabilidad.RequestIDDe(ctx), datos)
 	if err != nil {
 		return err
 	}

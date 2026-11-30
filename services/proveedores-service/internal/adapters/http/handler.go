@@ -80,7 +80,7 @@ func (h *handler) recomendados(w http.ResponseWriter, r *http.Request) {
 		// El cliente canceló la request: no es una falla de la base.
 		return
 	case err != nil:
-		LoggerDe(r.Context()).Error("falla al consultar ofertas", "producto", sku, "error", err.Error())
+		LoggerDe(r.Context()).ErrorContext(r.Context(), "falla al consultar ofertas", "producto", sku, "error", err.Error())
 		escribirProblema(w, r, http.StatusServiceUnavailable, CodigoNoDisponible,
 			"el almacenamiento de ofertas no está disponible; reintentar más tarde")
 		return
@@ -104,7 +104,7 @@ func (h *handler) readyz(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			return // el cliente canceló la request
 		}
-		LoggerDe(r.Context()).Error("readiness: la base no responde", "error", err.Error())
+		LoggerDe(r.Context()).ErrorContext(r.Context(), "readiness: la base no responde", "error", err.Error())
 		escribirProblema(w, r, http.StatusServiceUnavailable, CodigoNoDisponible,
 			"la base de datos no responde")
 		return

@@ -72,7 +72,7 @@ func (h *handler) escribirErrorDeOrden(w http.ResponseWriter, r *http.Request, e
 		// El cliente canceló la request: no es una falla de la base.
 		return
 	default:
-		LoggerDe(r.Context()).Error("falla al operar sobre las órdenes de reposición", "error", err.Error())
+		LoggerDe(r.Context()).ErrorContext(r.Context(), "falla al operar sobre las órdenes de reposición", "error", err.Error())
 		escribirProblema(w, r, http.StatusServiceUnavailable, CodigoNoDisponible,
 			"el almacenamiento de stock no está disponible; reintentar más tarde")
 	}

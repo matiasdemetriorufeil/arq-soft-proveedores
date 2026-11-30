@@ -220,7 +220,7 @@ func (h *handler) escribirErrorDeNegocio(w http.ResponseWriter, r *http.Request,
 		// El cliente canceló la request: no es una falla de la base.
 		return
 	default:
-		LoggerDe(r.Context()).Error("falla al operar sobre el stock", "sku", sku, "error", err.Error())
+		LoggerDe(r.Context()).ErrorContext(r.Context(), "falla al operar sobre el stock", "sku", sku, "error", err.Error())
 		escribirProblema(w, r, http.StatusServiceUnavailable, CodigoNoDisponible,
 			"el almacenamiento de stock no está disponible; reintentar más tarde")
 	}
@@ -235,7 +235,7 @@ func (h *handler) readyz(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			return // el cliente canceló la request
 		}
-		LoggerDe(r.Context()).Error("readiness: la base no responde", "error", err.Error())
+		LoggerDe(r.Context()).ErrorContext(r.Context(), "readiness: la base no responde", "error", err.Error())
 		escribirProblema(w, r, http.StatusServiceUnavailable, CodigoNoDisponible,
 			"la base de datos no responde")
 		return

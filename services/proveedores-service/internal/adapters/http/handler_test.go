@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/matiasdemetriorufeil/arq-soft-proveedores/pkg/observabilidad"
 	"github.com/matiasdemetriorufeil/arq-soft-proveedores/services/proveedores-service/internal/domain"
 )
 
@@ -43,7 +44,9 @@ func nuevoServidor(t *testing.T, repo *repoFalso) (http.Handler, *bytes.Buffer) 
 		Repo:    repo,
 		Salud:   repo,
 		APIKeys: []string{"otra", keyValida},
-		Logger:  slog.New(slog.NewJSONHandler(logs, nil)),
+		// Con el handler de correlación, igual que el logger real del servicio:
+		// el request_id sale del contexto, no de cada llamada.
+		Logger: slog.New(observabilidad.ConCorrelacion(slog.NewJSONHandler(logs, nil))),
 	})
 	return h, logs
 }
