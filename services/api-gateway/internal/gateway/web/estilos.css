@@ -83,3 +83,56 @@ tr.mejor td { background: var(--mejor); font-weight: 600; }
 .error { color: var(--error); min-height: 1.2em; margin: 0; }
 .ok { color: var(--ok); }
 footer { text-align: center; color: var(--suave); font-size: .8rem; padding: 24px 16px; }
+
+/* --- Pestañas Comprar / Administrar ------------------------------------- */
+.pestanas { display: flex; gap: 6px; border-bottom: 1px solid var(--borde); }
+.pestana {
+  background: transparent; color: var(--suave); font-weight: 600; border: 0;
+  border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; padding: 9px 16px;
+}
+.pestana:hover { color: var(--texto); }
+.pestana.activa { color: var(--acento); border-bottom-color: var(--acento); }
+.vista { display: grid; gap: 16px; }
+
+/* --- Cabecera de tarjeta con acción a la derecha ------------------------ */
+.cab-tarjeta { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
+.cab-tarjeta h2 { margin: 0; }
+h3 { font-size: .95rem; margin: 0 0 12px; }
+hr { border: 0; border-top: 1px solid var(--borde); margin: 20px 0; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88em; background: var(--fondo); padding: 1px 5px; border-radius: 4px; }
+.sin-margen { margin-top: 0; }
+.opcional { color: var(--suave); font-weight: 400; }
+
+/* --- Formularios del ABM ------------------------------------------------ */
+.rejilla { display: grid; gap: 12px; grid-template-columns: 1fr; }
+@media (min-width: 560px) { .rejilla { grid-template-columns: repeat(2, 1fr); } }
+@media (min-width: 860px) { .rejilla { grid-template-columns: repeat(3, 1fr); } }
+.acciones { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.angosta-campo { max-width: 340px; margin-bottom: 14px; }
+select {
+  font: inherit; padding: 8px 10px; border: 1px solid var(--borde); border-radius: 6px;
+  background: var(--fondo); color: var(--texto);
+}
+button.peligro { color: var(--error); border-color: var(--error); }
+button.mini { padding: 4px 10px; font-size: .82rem; font-weight: 600; }
+
+/* --- Panel de respuesta del ABM ---------------------------------------- */
+.respuesta { border-left: 4px solid var(--acento); }
+.respuesta.ok-borde { border-left-color: var(--ok); }
+.respuesta.error-borde { border-left-color: var(--error); }
+.respuesta-cab { display: flex; align-items: center; gap: 10px; }
+.respuesta-cab .cerrar { margin-left: auto; padding: 2px 9px; }
+.respuesta-detalle { margin: 10px 0 0; color: var(--suave); }
+.insignia {
+  background: var(--acento); color: var(--acento-texto); font-weight: 700;
+  border-radius: 5px; padding: 2px 9px; font-size: .85rem; font-variant-numeric: tabular-nums;
+}
+.insignia.ok { background: var(--ok); }
+.insignia.error { background: var(--error); }
+.cifras.chicas { gap: 24px; margin: 14px 0 0; flex-wrap: wrap; }
+.cifras.chicas dd { font-size: 1rem; font-weight: 600; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; word-break: break-all; }
+td.acciones-celda { text-align: right; white-space: nowrap; }
+tr.baja td { opacity: .5; text-decoration: line-through; }
+.en-linea { display: flex; flex-direction: row; align-items: center; gap: 6px; font-size: .85rem; }
+.en-linea input { width: auto; }

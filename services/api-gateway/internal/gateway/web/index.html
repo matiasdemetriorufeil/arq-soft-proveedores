@@ -29,47 +29,173 @@
     </section>
 
     <section id="vista-app" hidden>
-      <!-- 2. Buscar producto -->
-      <div class="tarjeta">
-        <h2>1 · Elegí un producto</h2>
-        <form id="form-buscar" class="fila">
-          <label class="crece">Buscar producto
-            <input name="q" type="search" placeholder="panel 450, inversor híbrido, remera…" required autocomplete="off">
-          </label>
-          <label>Cantidad <input name="cantidad" type="number" min="1" value="10" required></label>
-          <button type="submit">Ver proveedores</button>
-        </form>
-        <ul id="resultados" class="resultados" hidden></ul>
-        <p class="nota" id="nota-busqueda">Búsqueda por texto en el catálogo indexado (Meilisearch), con tolerancia a errores de tipeo. Elegí un resultado, o escribí el SKU exacto.</p>
+      <nav class="pestanas" role="tablist">
+        <button class="pestana activa" type="button" data-vista="comprar" role="tab">Comprar</button>
+        <button class="pestana" type="button" data-vista="administrar" role="tab">Administrar</button>
+      </nav>
+
+      <!-- ============ COMPRAR ============ -->
+      <div id="vista-comprar" class="vista">
+        <!-- 2. Buscar producto -->
+        <div class="tarjeta">
+          <h2>1 · Elegí un producto</h2>
+          <form id="form-buscar" class="fila">
+            <label class="crece">Buscar producto
+              <input name="q" type="search" placeholder="panel 450, inversor híbrido, remera…" required autocomplete="off">
+            </label>
+            <label>Cantidad <input name="cantidad" type="number" min="1" value="10" required></label>
+            <button type="submit">Ver proveedores</button>
+          </form>
+          <ul id="resultados" class="resultados" hidden></ul>
+          <p class="nota" id="nota-busqueda">Búsqueda por texto en el catálogo indexado (Meilisearch), con tolerancia a errores de tipeo. Elegí un resultado, o escribí el SKU exacto.</p>
+        </div>
+
+        <!-- 3. Ranking -->
+        <div class="tarjeta" id="bloque-ranking" hidden>
+          <h2>2 · Proveedores, del más barato al más caro</h2>
+          <div class="tabla-scroll">
+            <table>
+              <thead><tr><th>#</th><th>Proveedor</th><th class="num">Precio unit.</th><th class="num">Desc.</th><th class="num">Flete</th><th class="num">Stock prov.</th><th class="num">Costo total</th></tr></thead>
+              <tbody id="ranking"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 4. Stock propio y reserva -->
+        <div class="tarjeta" id="bloque-stock" hidden>
+          <h2>3 · Nuestro stock</h2>
+          <dl class="cifras">
+            <div><dt>Disponible</dt><dd id="st-disponible">–</dd></div>
+            <div><dt>Reservado</dt><dd id="st-reservado">–</dd></div>
+            <div><dt>Mínimo</dt><dd id="st-minimo">–</dd></div>
+          </dl>
+          <form id="form-reservar" class="fila">
+            <label>Unidades a reservar <input name="cantidad" type="number" min="1" value="1" required></label>
+            <button type="submit">Reservar</button>
+          </form>
+          <p id="resultado-reserva" role="status"></p>
+        </div>
+
+        <p class="error" id="error-app" role="alert"></p>
       </div>
 
-      <!-- 3. Ranking -->
-      <div class="tarjeta" id="bloque-ranking" hidden>
-        <h2>2 · Proveedores, del más barato al más caro</h2>
-        <div class="tabla-scroll">
-          <table>
-            <thead><tr><th>#</th><th>Proveedor</th><th class="num">Precio unit.</th><th class="num">Desc.</th><th class="num">Flete</th><th class="num">Stock prov.</th><th class="num">Costo total</th></tr></thead>
-            <tbody id="ranking"></tbody>
-          </table>
+      <!-- ============ ADMINISTRAR ============ -->
+      <div id="vista-administrar" class="vista" hidden>
+
+        <!-- Panel de respuesta: es el que muestra el 202, el evento_id y la secuencia -->
+        <div class="tarjeta respuesta" id="abm-respuesta" hidden>
+          <div class="respuesta-cab">
+            <span class="insignia" id="abm-estado">202</span>
+            <strong id="abm-titulo">Aceptado</strong>
+            <button class="secundario cerrar" type="button" id="abm-cerrar" aria-label="Cerrar">✕</button>
+          </div>
+          <p class="respuesta-detalle" id="abm-detalle"></p>
+          <dl class="cifras chicas" id="abm-evento" hidden>
+            <div><dt>evento_id</dt><dd class="mono" id="abm-evento-id">–</dd></div>
+            <div><dt>secuencia</dt><dd id="abm-secuencia">–</dd></div>
+            <div><dt>publicado</dt><dd id="abm-publicado">–</dd></div>
+          </dl>
+          <p class="nota" id="abm-nota"></p>
+        </div>
+
+        <!-- A · Catálogo: proveedores -->
+        <div class="tarjeta">
+          <div class="cab-tarjeta">
+            <h2>A · Catálogo · Proveedores</h2>
+            <span class="acciones">
+              <label class="en-linea"><input type="checkbox" id="abm-ver-bajas"> ver dados de baja</label>
+              <button class="secundario" type="button" id="abm-refrescar">Actualizar</button>
+            </span>
+          </div>
+          <p class="nota sin-margen">Escribe en MongoDB y publica <code>ListaPreciosActualizada</code> por RabbitMQ.
+            <strong>El consumidor</strong> lo aplica en PostgreSQL, invalida Redis y reindexa Meilisearch. Responde <strong>202</strong>.</p>
+
+          <div class="tabla-scroll">
+            <table>
+              <thead><tr><th>Código</th><th>Nombre</th><th>CUIT</th><th class="num">id</th><th class="num">sec.</th><th class="num">Prod.</th><th>Estado</th><th></th></tr></thead>
+              <tbody id="abm-proveedores"></tbody>
+            </table>
+          </div>
+          <p class="nota" id="abm-proveedores-vacio" hidden>El ABM todavía no gobierna ningún proveedor. Los del seed y FAV no aparecen acá hasta que un alta los declare con su <code>id</code>.</p>
+
+          <hr>
+          <h3 id="abm-prov-titulo">Nuevo proveedor</h3>
+          <form id="form-proveedor">
+            <div class="rejilla">
+              <label>Código <input name="codigo" placeholder="demo-solar" required autocomplete="off"></label>
+              <label>Nombre <input name="nombre" placeholder="Demo Solar SRL" required autocomplete="off"></label>
+              <label>CUIT <input name="cuit" placeholder="30-99999999-9" required autocomplete="off"></label>
+              <label>id <span class="opcional">(opcional)</span> <input name="id" type="number" min="1" placeholder="auto ≥ 1000" autocomplete="off"></label>
+            </div>
+            <p class="nota sin-margen">Sin <code>id</code> el ABM asigna uno desde 1000, para no chocar con los 11 del seed. Con <code>id</code> explícito se toma el gobierno de un proveedor que ya existe.</p>
+            <div class="acciones">
+              <button type="submit" id="abm-prov-enviar">Dar de alta</button>
+              <button class="secundario" type="button" id="abm-prov-cancelar" hidden>Cancelar edición</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- B · Catálogo: productos de un proveedor -->
+        <div class="tarjeta">
+          <h2>B · Catálogo · Productos de un proveedor</h2>
+          <label class="angosta-campo">Proveedor
+            <select id="abm-prov-sel"><option value="">— elegí un proveedor —</option></select>
+          </label>
+
+          <div class="tabla-scroll" id="abm-productos-caja" hidden>
+            <table>
+              <thead><tr><th>SKU</th><th>Nombre</th><th>Categoría</th><th class="num">Precio</th><th class="num">Desc.</th><th class="num">Flete</th><th class="num">Stock</th><th></th></tr></thead>
+              <tbody id="abm-productos"></tbody>
+            </table>
+          </div>
+
+          <hr>
+          <h3 id="abm-prod-titulo">Alta o modificación de producto</h3>
+          <form id="form-producto">
+            <div class="rejilla">
+              <label>SKU <input name="sku" placeholder="PAN-450W-MONO" required autocomplete="off"></label>
+              <label>Nombre <input name="nombre" placeholder="Panel 450W monocristalino" required autocomplete="off"></label>
+              <label>Categoría <input name="categoria" placeholder="paneles" required autocomplete="off"></label>
+              <label>Unidad <input name="unidad" placeholder="unidad" autocomplete="off"></label>
+              <label>Precio unitario <input name="precio_unitario" type="number" step="0.01" min="0" value="1" required></label>
+              <label>Descuento % <input name="descuento_pct" type="number" step="0.01" min="0" max="100" value="0"></label>
+              <label>Mín. p/ descuento <input name="cantidad_minima_descuento" type="number" min="0" value="0"></label>
+              <label>Flete <input name="flete" type="number" step="0.01" min="0" value="0"></label>
+              <label>Stock del proveedor <input name="stock_disponible" type="number" min="0" value="500" required></label>
+            </div>
+            <p class="nota sin-margen">Es un <code>PUT</code> sobre <code>…/productos/{sku}</code>: <strong>idempotente</strong>. Sirve de alta y de modificación.</p>
+            <div class="acciones">
+              <button type="submit">Guardar producto</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- C · Stock propio -->
+        <div class="tarjeta">
+          <h2>C · Stock propio</h2>
+          <p class="nota sin-margen">Este ABM es <strong>sincrónico y no publica evento</strong>: el stock es privado de <code>stock-service</code>
+            y no hay ninguna vista derivada en otro servicio que invalidar. <code>reservado</code> no es editable: solo lo mueven las reservas.</p>
+          <form id="form-stock">
+            <div class="rejilla">
+              <label>SKU <input name="sku" placeholder="DEMO-ABM-STOCK" required autocomplete="off"></label>
+              <label>Disponible <input name="disponible" type="number" min="0" value="10" required></label>
+              <label>Mínimo <input name="minimo" type="number" min="0" value="2" required></label>
+            </div>
+            <div class="acciones">
+              <button type="submit" data-op="alta">Dar de alta</button>
+              <button class="secundario" type="button" data-op="modificar">Modificar</button>
+              <button class="secundario" type="button" data-op="consultar">Consultar</button>
+              <button class="secundario peligro" type="button" data-op="baja">Dar de baja</button>
+            </div>
+          </form>
+          <dl class="cifras chicas" id="abm-stock-cifras" hidden>
+            <div><dt>SKU</dt><dd class="mono" id="abm-stock-sku">–</dd></div>
+            <div><dt>Disponible</dt><dd id="abm-stock-disp">–</dd></div>
+            <div><dt>Reservado</dt><dd id="abm-stock-res">–</dd></div>
+            <div><dt>Mínimo</dt><dd id="abm-stock-min">–</dd></div>
+          </dl>
         </div>
       </div>
-
-      <!-- 4. Stock propio y reserva -->
-      <div class="tarjeta" id="bloque-stock" hidden>
-        <h2>3 · Nuestro stock</h2>
-        <dl class="cifras">
-          <div><dt>Disponible</dt><dd id="st-disponible">–</dd></div>
-          <div><dt>Reservado</dt><dd id="st-reservado">–</dd></div>
-          <div><dt>Mínimo</dt><dd id="st-minimo">–</dd></div>
-        </dl>
-        <form id="form-reservar" class="fila">
-          <label>Unidades a reservar <input name="cantidad" type="number" min="1" value="1" required></label>
-          <button type="submit">Reservar</button>
-        </form>
-        <p id="resultado-reserva" role="status"></p>
-      </div>
-
-      <p class="error" id="error-app" role="alert"></p>
     </section>
   </main>
 

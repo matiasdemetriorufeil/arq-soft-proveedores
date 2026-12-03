@@ -1,9 +1,19 @@
 // Frontend del TP: login → buscar producto → ranking de proveedores → reservar
-// stock. Solo le habla al api-gateway, con el JWT que devuelve el login.
+// stock, y el ABM de catálogo y de stock. Solo le habla al api-gateway, con el
+// JWT que devuelve el login.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
 const pesos = new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS" });
+
+// nuevaClave genera la Idempotency-Key. crypto.randomUUID solo existe en
+// contextos seguros (HTTPS o localhost): sobre http:// con una IP —como la VM de
+// la nube— no está, así que hay un respaldo. Sin esto, reservar desde la nube
+// fallaba en silencio.
+const nuevaClave = () =>
+  (crypto && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : "web-" + Date.now().toString(16) + "-" + Math.random().toString(16).slice(2);
 
 // El token vive en sessionStorage: se borra al cerrar la pestaña. Envuelto en
 // try/catch porque en modo privado el acceso puede tirar.
@@ -17,8 +27,10 @@ let actual = null;     // { token, usuario, vence }
 let skuElegido = null;
 
 // api llama al gateway. Los errores vienen como problem+json: se muestra su
-// `detail`, y un 401 manda de vuelta al login (el token venció).
-async function api(metodo, ruta, { cuerpo, headers = {} } = {}) {
+// `detail`, y un 401 manda de vuelta al login (el token venció). Con
+// `conEstado` devuelve { status, datos }, que es lo que necesita el ABM para
+// poder mostrar el 202 y distinguirlo de un 200.
+async function api(metodo, ruta, { cuerpo, headers = {}, conEstado = false } = {}) {
   const h = { ...headers };
   if (actual) h.Authorization = "Bearer " + actual.token;
   if (cuerpo !== undefined) h["Content-Type"] = "application/json";
@@ -36,7 +48,7 @@ async function api(metodo, ruta, { cuerpo, headers = {} } = {}) {
     err.code = datos && datos.code;
     throw err;
   }
-  return datos;
+  return conEstado ? { status: res.status, datos } : datos;
 }
 
 function mostrar(logueado) {
@@ -68,6 +80,16 @@ $("form-login").addEventListener("submit", async (ev) => {
 });
 
 $("salir").addEventListener("click", salir);
+
+// --- Pestañas Comprar / Administrar ---
+document.querySelectorAll(".pestana").forEach((b) => {
+  b.addEventListener("click", () => {
+    document.querySelectorAll(".pestana").forEach((o) => o.classList.toggle("activa", o === b));
+    $("vista-comprar").hidden = b.dataset.vista !== "comprar";
+    $("vista-administrar").hidden = b.dataset.vista !== "administrar";
+    if (b.dataset.vista === "administrar" && proveedoresABM === null) cargarProveedores();
+  });
+});
 
 // --- Búsqueda (GET /api/v1/productos/buscar, Meilisearch) ---
 // Busca mientras se escribe, con una pausa de 250 ms para no mandar una request
@@ -216,12 +238,12 @@ $("form-reservar").addEventListener("submit", async (ev) => {
   const cantidad = Number(new FormData(ev.target).get("cantidad"));
   const salida = $("resultado-reserva");
   salida.className = "";
-  // Una Idempotency-Key por intención de reservar. El botón queda deshabilitado
-  // mientras viaja la request, así que un doble clic no reserva dos veces.
-  const clave = crypto.randomUUID();
   const boton = ev.target.querySelector("button");
   boton.disabled = true;
   try {
+    // Una Idempotency-Key por intención de reservar. El botón queda deshabilitado
+    // mientras viaja la request, así que un doble clic no reserva dos veces.
+    const clave = nuevaClave();
     const r = await api("POST", "/api/v1/stock/reservas", { cuerpo: { sku: skuElegido, cantidad }, headers: { "Idempotency-Key": clave } });
     salida.textContent = `Reserva ${r.id.slice(0, 8)} · ${r.cantidad} u. de ${r.sku} · ${r.estado}`;
     salida.className = "ok";
@@ -232,6 +254,370 @@ $("form-reservar").addEventListener("submit", async (ev) => {
   } finally {
     boton.disabled = false;
   }
+});
+
+// =====================================================================
+//  ABM
+//  Catálogo (proveedores y productos) → import-service: escribe MongoDB y
+//  publica el evento; responde 202 porque el efecto en el ranking, la caché y
+//  el índice depende de que el consumidor lo aplique (ADR-015).
+//  Stock → stock-service: sincrónico, sin evento (ADR-016).
+// =====================================================================
+
+let proveedoresABM = null;   // null = todavía no se cargó
+let editando = null;         // código del proveedor en edición, o null
+
+const CAT = "/api/v1/catalogo/proveedores";
+
+// --- Panel de respuesta -------------------------------------------------
+function mostrarResultado(titulo, status, datos, nota) {
+  const caja = $("abm-respuesta");
+  const ok = status >= 200 && status < 300;
+  caja.hidden = false;
+  caja.classList.toggle("ok-borde", ok);
+  caja.classList.toggle("error-borde", !ok);
+  const ins = $("abm-estado");
+  ins.textContent = status;
+  ins.className = "insignia " + (ok ? "ok" : "error");
+  $("abm-titulo").textContent = titulo;
+  $("abm-detalle").textContent = (datos && datos.detail) || "";
+  const tieneEvento = datos && datos.evento_id;
+  $("abm-evento").hidden = !tieneEvento;
+  if (tieneEvento) {
+    $("abm-evento-id").textContent = datos.evento_id;
+    $("abm-secuencia").textContent = datos.secuencia;
+    $("abm-publicado").textContent = datos.publicado ? "sí" : "no (quedó en el outbox)";
+  }
+  $("abm-nota").textContent = nota || "";
+  caja.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function mostrarError(titulo, e) {
+  mostrarResultado(titulo, e.status || 0, { detail: e.message }, e.code ? "code: " + e.code : "");
+}
+
+$("abm-cerrar").addEventListener("click", () => { $("abm-respuesta").hidden = true; });
+
+const NOTA_202 = "202 Aceptado: el cambio ya está en MongoDB y el evento publicado. El consumidor lo aplica en PostgreSQL, invalida Redis y reindexa Meilisearch en menos de un segundo; el índice puede tardar hasta 2 s más.";
+
+// --- Proveedores --------------------------------------------------------
+async function cargarProveedores() {
+  try {
+    const r = await api("GET", CAT);
+    proveedoresABM = (r && r.proveedores) || [];
+  } catch (e) {
+    proveedoresABM = [];
+    mostrarError("No se pudo leer el catálogo del ABM", e);
+  }
+  pintarProveedores();
+  pintarSelect();
+}
+
+$("abm-refrescar").addEventListener("click", cargarProveedores);
+$("abm-ver-bajas").addEventListener("change", pintarProveedores);
+
+function celda(texto, clase) {
+  const td = document.createElement("td");
+  td.textContent = texto;
+  if (clase) td.className = clase;
+  return td;
+}
+
+// botonDoble pide confirmación en el mismo botón, sin modal: el primer clic lo
+// convierte en "Confirmar" y el segundo ejecuta. En una demo un diálogo del
+// navegador roba el foco y queda mal en el proyector.
+function botonDoble(texto, clase, alConfirmar) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "secundario mini " + (clase || "");
+  b.textContent = texto;
+  let armado = false;
+  b.addEventListener("click", async () => {
+    if (!armado) {
+      armado = true;
+      b.textContent = "¿Confirmar?";
+      setTimeout(() => { if (armado) { armado = false; b.textContent = texto; } }, 4000);
+      return;
+    }
+    armado = false;
+    b.textContent = texto;
+    b.disabled = true;
+    try { await alConfirmar(); } finally { b.disabled = false; }
+  });
+  return b;
+}
+
+function pintarProveedores() {
+  const tbody = $("abm-proveedores");
+  tbody.replaceChildren();
+  // Un proveedor dado de baja no se borra: su documento queda en MongoDB como
+  // historial del ABM (ADR-015). Por defecto no se listan, para no ensuciar la
+  // tabla; el checkbox los muestra tachados.
+  const todos = proveedoresABM || [];
+  const vivos = $("abm-ver-bajas").checked ? todos : todos.filter((p) => !p.baja);
+  $("abm-proveedores-vacio").hidden = vivos.length > 0;
+  vivos.forEach((p) => {
+    const tr = document.createElement("tr");
+    if (p.baja) tr.className = "baja";
+    tr.append(
+      celda(p.codigo), celda(p.nombre), celda(p.cuit || "—"),
+      celda(p.id, "num"), celda(p.secuencia, "num"),
+      celda((p.productos || []).length, "num"),
+      celda(p.baja ? "dado de baja" : "activo"),
+    );
+    const acc = document.createElement("td");
+    acc.className = "acciones-celda";
+    if (!p.baja) {
+      const editar = document.createElement("button");
+      editar.type = "button";
+      editar.className = "secundario mini";
+      editar.textContent = "Editar";
+      editar.addEventListener("click", () => editarProveedor(p));
+      acc.append(editar, botonDoble("Baja", "peligro", () => bajaProveedor(p.codigo)));
+    }
+    tr.appendChild(acc);
+    tbody.appendChild(tr);
+  });
+}
+
+function pintarSelect() {
+  const sel = $("abm-prov-sel");
+  const previo = sel.value;
+  sel.replaceChildren();
+  const vacio = document.createElement("option");
+  vacio.value = "";
+  vacio.textContent = "— elegí un proveedor —";
+  sel.appendChild(vacio);
+  (proveedoresABM || []).filter((p) => !p.baja).forEach((p) => {
+    const o = document.createElement("option");
+    o.value = p.codigo;
+    o.textContent = `${p.codigo} · ${p.nombre}`;
+    sel.appendChild(o);
+  });
+  sel.value = previo;
+  pintarProductos();
+}
+
+function editarProveedor(p) {
+  editando = p.codigo;
+  const f = $("form-proveedor");
+  f.codigo.value = p.codigo;
+  f.codigo.readOnly = true;
+  f.nombre.value = p.nombre;
+  f.cuit.value = p.cuit || "";
+  f.id.value = "";
+  f.id.disabled = true;
+  $("abm-prov-titulo").textContent = `Modificar “${p.codigo}”`;
+  $("abm-prov-enviar").textContent = "Guardar cambios";
+  $("abm-prov-cancelar").hidden = false;
+  f.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function cancelarEdicion() {
+  editando = null;
+  const f = $("form-proveedor");
+  f.reset();
+  f.codigo.readOnly = false;
+  f.id.disabled = false;
+  $("abm-prov-titulo").textContent = "Nuevo proveedor";
+  $("abm-prov-enviar").textContent = "Dar de alta";
+  $("abm-prov-cancelar").hidden = true;
+}
+
+$("abm-prov-cancelar").addEventListener("click", cancelarEdicion);
+
+$("form-proveedor").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  const codigo = String(f.get("codigo")).trim();
+  const nombre = String(f.get("nombre")).trim();
+  const cuit = String(f.get("cuit")).trim();
+  const boton = $("abm-prov-enviar");
+  boton.disabled = true;
+  try {
+    let r;
+    if (editando) {
+      r = await api("PUT", `${CAT}/${encodeURIComponent(editando)}`, { cuerpo: { nombre, cuit }, conEstado: true });
+      mostrarResultado(`Proveedor “${editando}” modificado`, r.status, r.datos, NOTA_202);
+      cancelarEdicion();
+    } else {
+      const cuerpo = { codigo, nombre, cuit };
+      const id = Number(f.get("id"));
+      if (id > 0) cuerpo.id = id;
+      r = await api("POST", CAT, { cuerpo, conEstado: true });
+      mostrarResultado(`Proveedor “${codigo}” dado de alta`, r.status, r.datos,
+        NOTA_202 + " Ahora agregale un producto en el bloque B para que entre al ranking.");
+      ev.target.reset();
+      $("abm-prov-sel").value = codigo;
+    }
+    await cargarProveedores();
+    if (!editando) $("abm-prov-sel").value = codigo;
+    pintarProductos();
+  } catch (e) {
+    mostrarError("No se pudo guardar el proveedor", e);
+  } finally {
+    boton.disabled = false;
+  }
+});
+
+async function bajaProveedor(codigo) {
+  try {
+    const r = await api("DELETE", `${CAT}/${encodeURIComponent(codigo)}`, { conEstado: true });
+    mostrarResultado(`Proveedor “${codigo}” dado de baja`, r.status, r.datos,
+      NOTA_202 + " La baja del proveedor se lleva todo su catálogo.");
+    await cargarProveedores();
+  } catch (e) {
+    mostrarError("No se pudo dar de baja el proveedor", e);
+  }
+}
+
+// --- Productos del proveedor elegido ------------------------------------
+$("abm-prov-sel").addEventListener("change", pintarProductos);
+
+function proveedorElegido() {
+  const c = $("abm-prov-sel").value;
+  return (proveedoresABM || []).find((p) => p.codigo === c) || null;
+}
+
+function pintarProductos() {
+  const p = proveedorElegido();
+  const tbody = $("abm-productos");
+  tbody.replaceChildren();
+  $("abm-productos-caja").hidden = !p || (p.productos || []).length === 0;
+  if (!p) return;
+  (p.productos || []).forEach((pr) => {
+    const tr = document.createElement("tr");
+    tr.append(
+      celda(pr.sku), celda(pr.nombre), celda(pr.categoria),
+      celda(pesos.format(pr.precio_unitario), "num"),
+      celda(pr.descuento_pct ? pr.descuento_pct + " %" : "—", "num"),
+      celda(pesos.format(pr.flete), "num"),
+      celda(pr.stock_disponible, "num"),
+    );
+    const acc = document.createElement("td");
+    acc.className = "acciones-celda";
+    const editar = document.createElement("button");
+    editar.type = "button";
+    editar.className = "secundario mini";
+    editar.textContent = "Editar";
+    editar.addEventListener("click", () => cargarProductoEnForm(pr));
+    acc.append(editar, botonDoble("Baja", "peligro", () => bajaProducto(p.codigo, pr.sku)));
+    tr.appendChild(acc);
+    tbody.appendChild(tr);
+  });
+}
+
+function cargarProductoEnForm(pr) {
+  const f = $("form-producto");
+  f.sku.value = pr.sku;
+  f.nombre.value = pr.nombre;
+  f.categoria.value = pr.categoria;
+  f.unidad.value = pr.unidad || "";
+  f.precio_unitario.value = pr.precio_unitario;
+  f.descuento_pct.value = pr.descuento_pct || 0;
+  f.cantidad_minima_descuento.value = pr.cantidad_minima_descuento || 0;
+  f.flete.value = pr.flete || 0;
+  f.stock_disponible.value = pr.stock_disponible;
+  $("abm-prod-titulo").textContent = `Modificar “${pr.sku}”`;
+  f.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+$("form-producto").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const p = proveedorElegido();
+  if (!p) { mostrarResultado("Falta el proveedor", 400, { detail: "Elegí un proveedor en el desplegable de arriba." }, ""); return; }
+  const f = new FormData(ev.target);
+  const sku = String(f.get("sku")).trim();
+  const cuerpo = {
+    nombre: String(f.get("nombre")).trim(),
+    categoria: String(f.get("categoria")).trim(),
+    unidad: String(f.get("unidad")).trim() || "unidad",
+    precio_unitario: Number(f.get("precio_unitario")),
+    descuento_pct: Number(f.get("descuento_pct")),
+    cantidad_minima_descuento: Number(f.get("cantidad_minima_descuento")),
+    flete: Number(f.get("flete")),
+    stock_disponible: Number(f.get("stock_disponible")),
+  };
+  const boton = ev.target.querySelector('button[type="submit"]');
+  boton.disabled = true;
+  try {
+    const r = await api("PUT", `${CAT}/${encodeURIComponent(p.codigo)}/productos/${encodeURIComponent(sku)}`,
+      { cuerpo, conEstado: true });
+    mostrarResultado(`Producto “${sku}” guardado en “${p.codigo}”`, r.status, r.datos, NOTA_202);
+    $("abm-prod-titulo").textContent = "Alta o modificación de producto";
+    await cargarProveedores();
+  } catch (e) {
+    mostrarError("No se pudo guardar el producto", e);
+  } finally {
+    boton.disabled = false;
+  }
+});
+
+async function bajaProducto(codigo, sku) {
+  try {
+    const r = await api("DELETE", `${CAT}/${encodeURIComponent(codigo)}/productos/${encodeURIComponent(sku)}`, { conEstado: true });
+    mostrarResultado(`Producto “${sku}” dado de baja`, r.status, r.datos,
+      NOTA_202 + " Si al producto no le queda ninguna oferta de ningún proveedor, el consumidor también lo borra del catálogo y del índice.");
+    await cargarProveedores();
+  } catch (e) {
+    mostrarError("No se pudo dar de baja el producto", e);
+  }
+}
+
+// --- ABM de stock (sincrónico, sin evento) ------------------------------
+const STK = "/api/v1/stock/productos";
+
+function pintarStockABM(st) {
+  $("abm-stock-sku").textContent = st.sku;
+  $("abm-stock-disp").textContent = st.disponible;
+  $("abm-stock-res").textContent = st.reservado;
+  $("abm-stock-min").textContent = st.minimo;
+  $("abm-stock-cifras").hidden = false;
+}
+
+async function operarStock(op, boton) {
+  const f = new FormData($("form-stock"));
+  const sku = String(f.get("sku")).trim();
+  const disponible = Number(f.get("disponible"));
+  const minimo = Number(f.get("minimo"));
+  if (!sku) { mostrarResultado("Falta el SKU", 400, { detail: "El SKU es obligatorio." }, ""); return; }
+  if (boton) boton.disabled = true;
+  try {
+    if (op === "alta") {
+      const r = await api("POST", STK, { cuerpo: { sku, disponible, minimo }, conEstado: true });
+      mostrarResultado(`Stock de “${sku}” dado de alta`, r.status, r.datos,
+        "201 Creado, y no 202: este ABM es sincrónico. La respuesta ya refleja el estado final, porque no hay ninguna vista derivada en otro servicio que haya que esperar. `reservado` nace en 0.");
+      pintarStockABM(r.datos);
+    } else if (op === "modificar") {
+      const r = await api("PUT", `${STK}/${encodeURIComponent(sku)}`, { cuerpo: { disponible, minimo }, conEstado: true });
+      mostrarResultado(`Stock de “${sku}” modificado`, r.status, r.datos,
+        "La modificación corre dentro de una transacción que primero bloquea la fila con SELECT … FOR UPDATE, igual que la reserva: escribe un disponible absoluto, así que el lock ordena las dos operaciones. `reservado` no se toca.");
+      pintarStockABM(r.datos);
+    } else if (op === "consultar") {
+      const r = await api("GET", `/api/v1/stock/${encodeURIComponent(sku)}`, { conEstado: true });
+      mostrarResultado(`Stock de “${sku}”`, r.status, r.datos, "");
+      pintarStockABM(r.datos);
+    } else if (op === "baja") {
+      const r = await api("DELETE", `${STK}/${encodeURIComponent(sku)}`, { conEstado: true });
+      mostrarResultado(`Stock de “${sku}” dado de baja`, r.status, r.datos,
+        "La baja se rechaza si hay unidades reservadas, y también si la foreign key encuentra reservas u órdenes que referencian el SKU: el historial no se borra en cascada.");
+      $("abm-stock-cifras").hidden = true;
+    }
+  } catch (e) {
+    mostrarError("No se pudo operar sobre el stock", e);
+  } finally {
+    if (boton) boton.disabled = false;
+  }
+}
+
+$("form-stock").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  operarStock("alta", ev.target.querySelector('button[type="submit"]'));
+});
+
+document.querySelectorAll('#form-stock button[data-op]').forEach((b) => {
+  if (b.type === "submit") return;
+  b.addEventListener("click", () => operarStock(b.dataset.op, b));
 });
 
 // Arranque: sesión previa si sigue vigente.
