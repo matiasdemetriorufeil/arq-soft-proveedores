@@ -298,7 +298,7 @@ function mostrarError(titulo, e) {
 
 $("abm-cerrar").addEventListener("click", () => { $("abm-respuesta").hidden = true; });
 
-const NOTA_202 = "202 Aceptado: el cambio ya está en MongoDB y el evento publicado. El consumidor lo aplica en PostgreSQL, invalida Redis y reindexa Meilisearch en menos de un segundo; el índice puede tardar hasta 2 s más.";
+const NOTA_202 = "Cambio registrado. Puede tardar unos segundos en verse en el ranking y en el buscador.";
 
 // --- Proveedores --------------------------------------------------------
 async function cargarProveedores() {
@@ -446,7 +446,7 @@ $("form-proveedor").addEventListener("submit", async (ev) => {
       if (id > 0) cuerpo.id = id;
       r = await api("POST", CAT, { cuerpo, conEstado: true });
       mostrarResultado(`Proveedor “${codigo}” dado de alta`, r.status, r.datos,
-        NOTA_202 + " Ahora agregale un producto en el bloque B para que entre al ranking.");
+        NOTA_202 + " Agregale un producto en el bloque B para que aparezca en el ranking.");
       ev.target.reset();
       $("abm-prov-sel").value = codigo;
     }
@@ -464,7 +464,7 @@ async function bajaProveedor(codigo) {
   try {
     const r = await api("DELETE", `${CAT}/${encodeURIComponent(codigo)}`, { conEstado: true });
     mostrarResultado(`Proveedor “${codigo}” dado de baja`, r.status, r.datos,
-      NOTA_202 + " La baja del proveedor se lleva todo su catálogo.");
+      NOTA_202 + " Se dieron de baja también sus productos.");
     await cargarProveedores();
   } catch (e) {
     mostrarError("No se pudo dar de baja el proveedor", e);
@@ -557,7 +557,7 @@ async function bajaProducto(codigo, sku) {
   try {
     const r = await api("DELETE", `${CAT}/${encodeURIComponent(codigo)}/productos/${encodeURIComponent(sku)}`, { conEstado: true });
     mostrarResultado(`Producto “${sku}” dado de baja`, r.status, r.datos,
-      NOTA_202 + " Si al producto no le queda ninguna oferta de ningún proveedor, el consumidor también lo borra del catálogo y del índice.");
+      NOTA_202 + " Si ningún otro proveedor lo ofrece, el producto deja de estar disponible.");
     await cargarProveedores();
   } catch (e) {
     mostrarError("No se pudo dar de baja el producto", e);
@@ -586,12 +586,12 @@ async function operarStock(op, boton) {
     if (op === "alta") {
       const r = await api("POST", STK, { cuerpo: { sku, disponible, minimo }, conEstado: true });
       mostrarResultado(`Stock de “${sku}” dado de alta`, r.status, r.datos,
-        "201 Creado, y no 202: este ABM es sincrónico. La respuesta ya refleja el estado final, porque no hay ninguna vista derivada en otro servicio que haya que esperar. `reservado` nace en 0.");
+        "El stock queda disponible en el acto. Las unidades reservadas arrancan en 0.");
       pintarStockABM(r.datos);
     } else if (op === "modificar") {
       const r = await api("PUT", `${STK}/${encodeURIComponent(sku)}`, { cuerpo: { disponible, minimo }, conEstado: true });
       mostrarResultado(`Stock de “${sku}” modificado`, r.status, r.datos,
-        "La modificación corre dentro de una transacción que primero bloquea la fila con SELECT … FOR UPDATE, igual que la reserva: escribe un disponible absoluto, así que el lock ordena las dos operaciones. `reservado` no se toca.");
+        "Las unidades reservadas no se modifican: solo las mueven las reservas.");
       pintarStockABM(r.datos);
     } else if (op === "consultar") {
       const r = await api("GET", `/api/v1/stock/${encodeURIComponent(sku)}`, { conEstado: true });
@@ -600,7 +600,7 @@ async function operarStock(op, boton) {
     } else if (op === "baja") {
       const r = await api("DELETE", `${STK}/${encodeURIComponent(sku)}`, { conEstado: true });
       mostrarResultado(`Stock de “${sku}” dado de baja`, r.status, r.datos,
-        "La baja se rechaza si hay unidades reservadas, y también si la foreign key encuentra reservas u órdenes que referencian el SKU: el historial no se borra en cascada.");
+        "No se puede dar de baja un producto con unidades reservadas o con movimientos registrados.");
       $("abm-stock-cifras").hidden = true;
     }
   } catch (e) {

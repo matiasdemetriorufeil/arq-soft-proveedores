@@ -47,7 +47,7 @@
             <button type="submit">Ver proveedores</button>
           </form>
           <ul id="resultados" class="resultados" hidden></ul>
-          <p class="nota" id="nota-busqueda">Búsqueda por texto en el catálogo indexado (Meilisearch), con tolerancia a errores de tipeo. Elegí un resultado, o escribí el SKU exacto.</p>
+          <p class="nota" id="nota-busqueda">Elegí un resultado de la lista, o escribí el código exacto del producto.</p>
         </div>
 
         <!-- 3. Ranking -->
@@ -91,9 +91,9 @@
           </div>
           <p class="respuesta-detalle" id="abm-detalle"></p>
           <dl class="cifras chicas" id="abm-evento" hidden>
-            <div><dt>evento_id</dt><dd class="mono" id="abm-evento-id">–</dd></div>
-            <div><dt>secuencia</dt><dd id="abm-secuencia">–</dd></div>
-            <div><dt>publicado</dt><dd id="abm-publicado">–</dd></div>
+            <div><dt>Comprobante</dt><dd class="mono" id="abm-evento-id">–</dd></div>
+            <div><dt>Revisión</dt><dd id="abm-secuencia">–</dd></div>
+            <div><dt>Notificado</dt><dd id="abm-publicado">–</dd></div>
           </dl>
           <p class="nota" id="abm-nota"></p>
         </div>
@@ -107,16 +107,14 @@
               <button class="secundario" type="button" id="abm-refrescar">Actualizar</button>
             </span>
           </div>
-          <p class="nota sin-margen">Escribe en MongoDB y publica <code>ListaPreciosActualizada</code> por RabbitMQ.
-            <strong>El consumidor</strong> lo aplica en PostgreSQL, invalida Redis y reindexa Meilisearch. Responde <strong>202</strong>.</p>
 
           <div class="tabla-scroll">
             <table>
-              <thead><tr><th>Código</th><th>Nombre</th><th>CUIT</th><th class="num">id</th><th class="num">sec.</th><th class="num">Prod.</th><th>Estado</th><th></th></tr></thead>
+              <thead><tr><th>Código</th><th>Nombre</th><th>CUIT</th><th class="num">id</th><th class="num">rev.</th><th class="num">Prod.</th><th>Estado</th><th></th></tr></thead>
               <tbody id="abm-proveedores"></tbody>
             </table>
           </div>
-          <p class="nota" id="abm-proveedores-vacio" hidden>El ABM todavía no gobierna ningún proveedor. Los del seed y FAV no aparecen acá hasta que un alta los declare con su <code>id</code>.</p>
+          <p class="nota" id="abm-proveedores-vacio" hidden>Todavía no hay proveedores cargados.</p>
 
           <hr>
           <h3 id="abm-prov-titulo">Nuevo proveedor</h3>
@@ -125,9 +123,8 @@
               <label>Código <input name="codigo" placeholder="demo-solar" required autocomplete="off"></label>
               <label>Nombre <input name="nombre" placeholder="Demo Solar SRL" required autocomplete="off"></label>
               <label>CUIT <input name="cuit" placeholder="30-99999999-9" required autocomplete="off"></label>
-              <label>id <span class="opcional">(opcional)</span> <input name="id" type="number" min="1" placeholder="auto ≥ 1000" autocomplete="off"></label>
+              <label>Código interno <span class="opcional">(opcional)</span> <input name="id" type="number" min="1" placeholder="automático" autocomplete="off"></label>
             </div>
-            <p class="nota sin-margen">Sin <code>id</code> el ABM asigna uno desde 1000, para no chocar con los 11 del seed. Con <code>id</code> explícito se toma el gobierno de un proveedor que ya existe.</p>
             <div class="acciones">
               <button type="submit" id="abm-prov-enviar">Dar de alta</button>
               <button class="secundario" type="button" id="abm-prov-cancelar" hidden>Cancelar edición</button>
@@ -163,7 +160,6 @@
               <label>Flete <input name="flete" type="number" step="0.01" min="0" value="0"></label>
               <label>Stock del proveedor <input name="stock_disponible" type="number" min="0" value="500" required></label>
             </div>
-            <p class="nota sin-margen">Es un <code>PUT</code> sobre <code>…/productos/{sku}</code>: <strong>idempotente</strong>. Sirve de alta y de modificación.</p>
             <div class="acciones">
               <button type="submit">Guardar producto</button>
             </div>
@@ -173,8 +169,6 @@
         <!-- C · Stock propio -->
         <div class="tarjeta">
           <h2>C · Stock propio</h2>
-          <p class="nota sin-margen">Este ABM es <strong>sincrónico y no publica evento</strong>: el stock es privado de <code>stock-service</code>
-            y no hay ninguna vista derivada en otro servicio que invalidar. <code>reservado</code> no es editable: solo lo mueven las reservas.</p>
           <form id="form-stock">
             <div class="rejilla">
               <label>SKU <input name="sku" placeholder="DEMO-ABM-STOCK" required autocomplete="off"></label>
