@@ -100,6 +100,11 @@ let resultados = [];
 let elegido = null;   // { sku, nombre }
 let pausa = null;
 let vuelta = 0;
+// buscadorCaido distingue "el buscador no respondió" de "no hay resultados".
+// Importa porque son dos mensajes distintos para el usuario, y porque con el
+// buscador caído no se puede tratar el texto escrito como si fuera un código de
+// producto: el ranking contestaría que ese producto no existe, que es otra cosa.
+let buscadorCaido = false;
 
 const NOTA_BUSQUEDA = $("nota-busqueda").textContent;
 
@@ -116,12 +121,16 @@ async function buscar(q) {
   try {
     const r = await api("GET", `/api/v1/productos/buscar?q=${encodeURIComponent(q)}&tamanio=8`);
     if (mia !== vuelta) return;
+    buscadorCaido = false;
     $("nota-busqueda").textContent = NOTA_BUSQUEDA;
     pintarResultados(r.resultados || []);
   } catch (e) {
     if (mia !== vuelta) return;
+    buscadorCaido = true;
     pintarResultados(null);
-    $("nota-busqueda").textContent = `La búsqueda no está disponible (${e.message}). Escribí el SKU exacto y tocá "Ver proveedores".`;
+    $("nota-busqueda").textContent = e.status === 503
+      ? "El buscador no está disponible en este momento. Volvé a intentar en unos segundos, o escribí el código exacto del producto."
+      : `No se pudo buscar: ${e.message}`;
   }
 }
 
@@ -177,7 +186,17 @@ function skuDelFormulario(texto) {
 $("form-buscar").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = new FormData(ev.target);
-  const sku = skuDelFormulario(String(f.get("q")).trim());
+  const texto = String(f.get("q")).trim();
+  // Con el buscador caído, el texto escrito NO se manda como código de
+  // producto: el ranking contestaría "no existe ese producto", que le echaría
+  // la culpa al dato cuando el problema es nuestro. Solo se acepta si parece un
+  // código (mayúsculas, dígitos y guiones), que es el camino de escape que la
+  // nota ofrece.
+  if (buscadorCaido && !elegido && !/^[A-Z0-9][A-Z0-9-]{2,}$/.test(texto)) {
+    $("error-app").textContent = "El buscador no está disponible, así que no se puede buscar por nombre. Escribí el código exacto del producto (por ejemplo PAN-450W-MONO) o reintentá en unos segundos.";
+    return;
+  }
+  const sku = skuDelFormulario(texto);
   if (!sku) return;   // elegir() ya volvió a mandar el formulario
   const cantidad = Number(f.get("cantidad"));
   $("error-app").textContent = "";
@@ -193,11 +212,30 @@ $("form-buscar").addEventListener("submit", async (ev) => {
 
   const errores = [];
   if (ranking.status === "fulfilled") pintarRanking(ranking.value);
-  else { $("bloque-ranking").hidden = true; errores.push("Proveedores: " + ranking.reason.message); }
+  else { $("bloque-ranking").hidden = true; errores.push(explicar("No se pudieron traer los proveedores", ranking.reason, sku)); }
   if (stock.status === "fulfilled") pintarStock(stock.value);
-  else { $("bloque-stock").hidden = true; errores.push("Stock: " + stock.reason.message); }
+  else { $("bloque-stock").hidden = true; errores.push(explicar("No se pudo consultar el stock", stock.reason, sku)); }
   $("error-app").textContent = errores.join(" · ");
 });
+
+// explicar traduce el error a algo que le sirva a quien está mirando la
+// pantalla: qué pasó y qué puede hacer. El `detail` del problem+json está
+// escrito para un desarrollador, y un 503 no es culpa de lo que el usuario
+// escribió.
+function explicar(que, e, sku) {
+  switch (true) {
+    case e.status === 404:
+      return `No encontramos el producto “${sku}”. Revisá el código o buscalo por nombre.`;
+    case e.status === 503 || e.status === 502 || e.status === 504:
+      return `${que}: el servicio no está disponible en este momento. Reintentá en unos segundos.`;
+    case e.status === 429:
+      return `${que}: demasiadas consultas seguidas. Esperá unos segundos.`;
+    case e.status === 400:
+      return `${que}: ${e.message}`;
+    default:
+      return `${que}: ${e.message}`;
+  }
+}
 
 function pintarRanking(ofertas) {
   const tbody = $("ranking");
@@ -220,6 +258,19 @@ function pintarRanking(ofertas) {
       if (j >= 2) td.className = "num";
       tr.appendChild(td);
     });
+    // Editar la oferta de este proveedor, incluidos los que vinieron del seed.
+    // El ranking ya trae el id y el nombre del proveedor, que es todo lo que el
+    // ABM necesita para tomar su gobierno.
+    const acc = document.createElement("td");
+    acc.className = "acciones-celda";
+    const editar = document.createElement("button");
+    editar.type = "button";
+    editar.className = "secundario mini";
+    editar.textContent = "Editar";
+    editar.title = "Editar esta oferta desde el ABM";
+    editar.addEventListener("click", () => editarOferta(o));
+    acc.appendChild(editar);
+    tr.appendChild(acc);
     tbody.appendChild(tr);
   });
   $("bloque-ranking").hidden = false;
@@ -373,7 +424,20 @@ function pintarProveedores() {
       editar.className = "secundario mini";
       editar.textContent = "Editar";
       editar.addEventListener("click", () => editarProveedor(p));
-      acc.append(editar, botonDoble("Baja", "peligro", () => bajaProveedor(p.codigo)));
+      acc.appendChild(editar);
+      // La baja se lleva el proveedor y todo su catálogo. Para los del catálogo
+      // original —los que el ABM adoptó, con id por debajo de 1000— eso borraría
+      // datos que no creó el ABM, así que no se ofrece: sus productos se dan de
+      // baja de a uno en el bloque B.
+      if (p.id >= 1000) {
+        acc.appendChild(botonDoble("Baja", "peligro", () => bajaProveedor(p.codigo)));
+      } else {
+        const nota = document.createElement("span");
+        nota.className = "detalle";
+        nota.textContent = "del catálogo original";
+        nota.title = "No se puede dar de baja desde acá: sus productos se gestionan de a uno.";
+        acc.appendChild(nota);
+      }
     }
     tr.appendChild(acc);
     tbody.appendChild(tr);
@@ -561,6 +625,54 @@ async function bajaProducto(codigo, sku) {
     await cargarProveedores();
   } catch (e) {
     mostrarError("No se pudo dar de baja el producto", e);
+  }
+}
+
+// editarOferta lleva una fila del ranking al ABM. Si ese proveedor todavía no
+// está gobernado por el ABM —los 10 del seed y FAV no lo están— primero lo
+// adopta declarando su `id`, que es el mismo que devuelve el ranking. El CUIT no
+// hace falta: el upsert del consumidor conserva el que ya está en PostgreSQL.
+async function editarOferta(oferta) {
+  document.querySelector('.pestana[data-vista="administrar"]').click();
+  const codigo = "prov-" + oferta.proveedor_id;
+  if (proveedoresABM === null) await cargarProveedores();
+
+  let p = (proveedoresABM || []).find((x) => x.id === oferta.proveedor_id && !x.baja);
+  if (!p) {
+    try {
+      const r = await api("POST", CAT, { cuerpo: { codigo, nombre: oferta.proveedor_nombre, id: oferta.proveedor_id }, conEstado: true });
+      mostrarResultado(`“${oferta.proveedor_nombre}” ya se puede editar`, r.status, r.datos,
+        "Este proveedor venía del catálogo original. Ahora sus precios y su stock se editan desde acá.");
+      await cargarProveedores();
+      p = (proveedoresABM || []).find((x) => x.id === oferta.proveedor_id && !x.baja);
+    } catch (e) {
+      mostrarError(`No se pudo preparar “${oferta.proveedor_nombre}” para editarlo`, e);
+      return;
+    }
+  }
+  if (!p) return;
+
+  $("abm-prov-sel").value = p.codigo;
+  pintarProductos();
+
+  // Si el ABM ya tiene ese producto, se cargan sus datos; si no, los del
+  // ranking, que es lo que hoy está publicado.
+  const guardado = (p.productos || []).find((x) => x.sku === skuElegido);
+  if (guardado) {
+    cargarProductoEnForm(guardado);
+  } else {
+    const f = $("form-producto");
+    f.sku.value = skuElegido;
+    f.nombre.value = elegido ? elegido.nombre : skuElegido;
+    f.categoria.value = "";
+    f.unidad.value = "unidad";
+    f.precio_unitario.value = oferta.precio_unitario;
+    f.descuento_pct.value = oferta.descuento_pct || 0;
+    f.cantidad_minima_descuento.value = 0;
+    f.flete.value = oferta.flete || 0;
+    f.stock_disponible.value = oferta.stock_disponible;
+    $("abm-prod-titulo").textContent = `Editar “${skuElegido}” de ${oferta.proveedor_nombre}`;
+    f.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 }
 

@@ -216,8 +216,13 @@ func (s *Servicio) AltaProveedor(ctx context.Context, p ProveedorNuevo) (Resulta
 		return Resultado{}, fmt.Errorf("%w: 'codigo' es obligatorio", ErrParametroInvalido)
 	case nombre == "":
 		return Resultado{}, fmt.Errorf("%w: 'nombre' es obligatorio", ErrParametroInvalido)
-	case cuit == "":
-		return Resultado{}, fmt.Errorf("%w: 'cuit' es obligatorio", ErrParametroInvalido)
+	// El CUIT es obligatorio solo para un proveedor nuevo. Con un id explícito
+	// se está adoptando uno que ya existe en proveedores-service —los del
+	// seed—, y su CUIT ya está en PostgreSQL: el upsert del consumidor no pisa
+	// el que hay si el del evento viene vacío. Pedirlo obligaría a conocer un
+	// dato que el ABM no tiene por qué saber.
+	case cuit == "" && p.ID == 0:
+		return Resultado{}, fmt.Errorf("%w: 'cuit' es obligatorio para un proveedor nuevo", ErrParametroInvalido)
 	case p.ID < 0:
 		return Resultado{}, fmt.Errorf("%w: 'id' no puede ser negativo", ErrParametroInvalido)
 	}
