@@ -268,6 +268,99 @@ func TestAltaConIDExplicitoDeclaraUnProveedorDelSeed(t *testing.T) {
 	}
 }
 
+// El alta sin CUIT solo vale adoptando: para un proveedor nuevo el CUIT es
+// obligatorio, porque en PostgreSQL es UNIQUE y NOT NULL.
+func TestAltaSinCuitSoloValeConIDExplicito(t *testing.T) {
+	svc, _, _ := armar()
+
+	_, err := svc.AltaProveedor(context.Background(), catalogo.ProveedorNuevo{
+		Codigo: "sin-cuit", Nombre: "Sin CUIT SRL",
+	})
+	if !errors.Is(err, catalogo.ErrParametroInvalido) {
+		t.Errorf("proveedor nuevo sin CUIT: err = %v, quiero ErrParametroInvalido", err)
+	}
+
+	// Con id explícito se está adoptando uno que ya existe: su CUIT ya está en
+	// PostgreSQL y el upsert del consumidor no lo pisa con vacío.
+	res, err := svc.AltaProveedor(context.Background(), catalogo.ProveedorNuevo{
+		ID: 3, Codigo: "prov-3", Nombre: "Cordoba Energia SA",
+	})
+	if err != nil {
+		t.Fatalf("adopción sin CUIT: %v", err)
+	}
+	if res.Proveedor.CUIT != "" {
+		t.Errorf("cuit = %q, quiero vacío para que el consumidor conserve el suyo", res.Proveedor.CUIT)
+	}
+}
+
+// Varios proveedores del catálogo original se adoptan sin CUIT, así que el
+// chequeo de unicidad no puede tratar el vacío como un valor: si lo hiciera,
+// solo se podría adoptar uno y el segundo chocaría contra el primero.
+func TestSePuedenAdoptarVariosProveedoresDelSeedSinCuit(t *testing.T) {
+	svc, _, _ := armar()
+
+	if _, err := svc.AltaProveedor(context.Background(), catalogo.ProveedorNuevo{
+		ID: 3, Codigo: "prov-3", Nombre: "Cordoba Energia SA",
+	}); err != nil {
+		t.Fatalf("primera adopción: %v", err)
+	}
+	if _, err := svc.AltaProveedor(context.Background(), catalogo.ProveedorNuevo{
+		ID: 6, Codigo: "prov-6", Nombre: "Fotovoltaica Pampeana SRL",
+	}); err != nil {
+		t.Fatalf("segunda adopción: %v", err)
+	}
+	if _, err := svc.AltaProveedor(context.Background(), catalogo.ProveedorNuevo{
+		ID: 2, Codigo: "prov-2", Nombre: "Bornes y Cables SA",
+	}); err != nil {
+		t.Fatalf("tercera adopción: %v", err)
+	}
+
+	// Pero un CUIT de verdad repetido sigue siendo conflicto.
+	if _, err := svc.AltaProveedor(context.Background(), catalogo.ProveedorNuevo{
+		Codigo: "otro", Nombre: "Otro SRL", CUIT: "30-11111111-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := svc.AltaProveedor(context.Background(), catalogo.ProveedorNuevo{
+		Codigo: "clon", Nombre: "Clon SRL", CUIT: "30-11111111-1",
+	})
+	if !errors.Is(err, catalogo.ErrEnUso) {
+		t.Errorf("CUIT repetido: err = %v, quiero ErrEnUso", err)
+	}
+}
+
+// La baja completa borra el proveedor y sus ofertas de PostgreSQL, así que para
+// uno adoptado del catálogo original destruiría datos que el ABM no declaró y no
+// puede reponer.
+func TestBajaDeProveedorAdoptadoDelSeedSeRechaza(t *testing.T) {
+	svc, _, pub := armar()
+
+	if _, err := svc.AltaProveedor(context.Background(), catalogo.ProveedorNuevo{
+		ID: 3, Codigo: "prov-3", Nombre: "Cordoba Energia SA",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	publicadosAntes := len(pub.sobres)
+
+	_, err := svc.BajaProveedor(context.Background(), "prov-3")
+	if !errors.Is(err, catalogo.ErrGestionado) {
+		t.Fatalf("err = %v, quiero ErrGestionado", err)
+	}
+	if len(pub.sobres) != publicadosAntes {
+		t.Error("se publicó un evento de baja: el rechazo tiene que pasar antes de publicar")
+	}
+
+	// Un proveedor que el ABM creó sí se puede dar de baja.
+	if _, err := svc.AltaProveedor(context.Background(), catalogo.ProveedorNuevo{
+		Codigo: "propio", Nombre: "Propio SRL", CUIT: "30-99999999-9",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.BajaProveedor(context.Background(), "propio"); err != nil {
+		t.Errorf("baja de un proveedor propio: %v", err)
+	}
+}
+
 func TestAltaValidaLoQueElConsumidorRechazaria(t *testing.T) {
 	svc, _, pub := armar()
 	casos := map[string]catalogo.ProveedorNuevo{

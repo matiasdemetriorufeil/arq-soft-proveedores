@@ -302,6 +302,16 @@ func (s *Servicio) BajaProveedor(ctx context.Context, codigo string) (Resultado,
 	if err != nil {
 		return Resultado{}, err
 	}
+	// La baja completa borra el proveedor y todas sus ofertas de PostgreSQL. Para
+	// uno adoptado del catálogo original —id por debajo de IDBaseABM— eso
+	// destruiría datos que el ABM no creó y no puede reponer: el ABM solo conoce
+	// lo que declaró, no el catálogo que ya estaba. Adoptarlo da permiso para
+	// editar sus ofertas, no para borrarle lo que no declaró. Sus productos se
+	// dan de baja de a uno con BajaProducto, que sí es reversible.
+	if actual.Proveedor.ID > 0 && actual.Proveedor.ID < IDBaseABM {
+		return Resultado{}, fmt.Errorf("%w: '%s' viene del catálogo original (id %d): la baja borraría ofertas que el ABM no declaró; dá de baja sus productos de a uno",
+			ErrGestionado, codigo, actual.Proveedor.ID)
+	}
 	estado := actual.Proveedor
 	estado.Productos = nil
 	estado.Baja = true
@@ -525,10 +535,13 @@ func (s *Servicio) libreElNombre(ctx context.Context, codigo, nombre, cuit strin
 		if p.Codigo == codigo || p.Baja {
 			continue
 		}
-		if strings.EqualFold(p.Nombre, nombre) {
+		// El vacío no es un valor: significa "no lo declaro", y lo declaran todos
+		// los proveedores adoptados del catálogo original, que no traen CUIT.
+		// Compararlo chocaría entre sí y haría que solo se pueda adoptar uno.
+		if nombre != "" && strings.EqualFold(p.Nombre, nombre) {
 			return fmt.Errorf("%w: el nombre '%s' ya lo usa '%s'", ErrEnUso, nombre, p.Codigo)
 		}
-		if p.CUIT == cuit {
+		if cuit != "" && p.CUIT == cuit {
 			return fmt.Errorf("%w: el CUIT '%s' ya lo usa '%s'", ErrEnUso, cuit, p.Codigo)
 		}
 	}
