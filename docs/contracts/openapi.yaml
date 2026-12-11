@@ -71,7 +71,7 @@ info:
   license:
     name: Uso académico (Arquitectura de Software 2026, UCC)
 servers:
-  - url: http://20.226.84.78
+  - url: http://20.226.42.199
     description: >-
       Desplegado (11/11/2026). VM en Azure, `brazilsouth`. Es **http**, no https:
       no tenemos dominio, así que no hay certificado. Ver `docs/NUBE.md`.

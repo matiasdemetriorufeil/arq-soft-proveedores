@@ -23,7 +23,7 @@ y la salida que se describe es la que dieron de verdad.
 - [x] Métricas, tablero y tres alertas
 - [x] CI que corre los tests en cada push (10 jobs, verde)
 - [x] `docker compose up` levanta los 14 contenedores, sin secretos en el repo
-- [x] **Capacidad propia en la nube con URL pública**: <http://20.226.84.78/>, con
+- [x] **Capacidad propia en la nube con URL pública**: <http://20.226.42.199/>, con
       los 14 contenedores en una VM de Azure ([`NUBE.md`](NUBE.md))
 
 **Decisiones (ADR)**
@@ -64,7 +64,7 @@ ya publicado.
 ## 3. Antes de entrar (15 minutos antes)
 
 > **Se puede hacer toda la demo contra la nube**, cambiando `http://localhost:8080`
-> por `http://20.226.84.78` en todos los comandos de abajo. Es la versión más fuerte:
+> por `http://20.226.42.199` en todos los comandos de abajo. Es la versión más fuerte:
 > se ve que está desplegado de verdad y no en la notebook. Dos excepciones que **sí**
 > necesitan el local:
 >
@@ -204,7 +204,7 @@ fallida.
 Dos cosas que es mejor poner sobre la mesa antes de que las encuentren:
 
 1. **La nube corre el sistema completo, pero se desplegó el 11/11**, después del
-   congelamiento del 6/11. La URL es <http://20.226.84.78/>. Sin HTTPS, porque no
+   congelamiento del 6/11. La URL es <http://20.226.42.199/>. Sin HTTPS, porque no
    hay dominio, y el test de carga no se repitió contra la VM: con 2 vCPU mediría la
    máquina, no la arquitectura.
 2. **FAV publicó su URL el 11/11 y el catálogo ya sale de ahí**, no del mock: se

@@ -68,7 +68,7 @@ mezclarlos:
 | Métricas Prometheus, tablero Grafana y tres alertas | ✅ implementado ([ADR-011](docs/adr/ADR-011-observabilidad.md)) |
 | Pipeline de CI (GitHub Actions) con unitarios, integración e imágenes | ✅ implementado |
 | Game Day y informe de caídas | ✅ ejecutado ([`docs/POSTMORTEM.md`](docs/POSTMORTEM.md)) |
-| Despliegue en la nube con URL pública | ✅ **<http://20.226.84.78/>** — los 14 contenedores en una VM de Azure ([`docs/NUBE.md`](docs/NUBE.md)) |
+| Despliegue en la nube con URL pública | ✅ **<http://20.226.42.199/>** — los 14 contenedores en una VM de Azure ([`docs/NUBE.md`](docs/NUBE.md)) |
 
 El detalle y las limitaciones conocidas están en
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#11-limitaciones-conocidas-y-deuda-técnica).
@@ -348,7 +348,7 @@ hace falta instalarlo): cómo correrlo y resultados en
 
 ## Cómo acceder a la parte desplegada
 
-**URL pública: <http://20.226.84.78/>**
+**URL pública: <http://20.226.42.199/>**
 
 Es el sistema completo —los 14 contenedores— en una VM de Azure
 (`Standard_D2s_v4`, 2 vCPU y 8 GB, en `brazilsouth`), levantada con el mismo
@@ -357,8 +357,8 @@ desplegó y cómo se opera está en [`docs/NUBE.md`](docs/NUBE.md).
 
 | Qué | Dónde |
 |---|---|
-| Frontend (login → buscar → ranking → reservar) | <http://20.226.84.78/> |
-| Capacidad que consumen otros grupos | `GET http://20.226.84.78/api/v1/proveedores/recomendados` |
+| Frontend (login → buscar → ranking → reservar) | <http://20.226.42.199/> |
+| Capacidad que consumen otros grupos | `GET http://20.226.42.199/api/v1/proveedores/recomendados` |
 | Contrato y ejemplos | [`docs/contracts/README.md`](docs/contracts/README.md) |
 
 **Las claves no están en el repositorio.** La del grupo de paneles solares y el

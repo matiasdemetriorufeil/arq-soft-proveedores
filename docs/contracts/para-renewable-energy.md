@@ -150,7 +150,7 @@ Díganlo y lo coordinamos; no sale de nuestro lado solo.
 
 | | |
 |---|---|
-| **URL** | `http://20.226.84.78` |
+| **URL** | `http://20.226.42.199` |
 | **Operación** | `GET /api/v1/proveedores/recomendados` |
 | **OpenAPI** | [`docs/contracts/openapi.yaml`](openapi.yaml) en el repositorio |
 | **Versión desplegada** | contrato **1.1.0**, tag `entrega-3` |
@@ -260,7 +260,7 @@ el catálogo cambió; la **forma** de la respuesta es la del contrato.
 ### Éxito: cotizar 2 paneles de 550 W, la oferta más conveniente
 
 ```bash
-curl -s "http://20.226.84.78/api/v1/proveedores/recomendados?producto=PAN-550W-MONO&cantidad=2&limite=1" \
+curl -s "http://20.226.42.199/api/v1/proveedores/recomendados?producto=PAN-550W-MONO&cantidad=2&limite=1" \
   -H "X-API-Key: $CLAVE"
 ```
 
@@ -282,7 +282,7 @@ curl -s "http://20.226.84.78/api/v1/proveedores/recomendados?producto=PAN-550W-M
 ### Éxito con descuento aplicado (mismo SKU, cantidad 10)
 
 ```bash
-curl -s "http://20.226.84.78/api/v1/proveedores/recomendados?producto=PAN-550W-MONO&cantidad=10&limite=1" \
+curl -s "http://20.226.42.199/api/v1/proveedores/recomendados?producto=PAN-550W-MONO&cantidad=10&limite=1" \
   -H "X-API-Key: $CLAVE"
 ```
 
@@ -292,7 +292,7 @@ prueba para la fórmula completa.
 ### Stock insuficiente: `200` con array vacío
 
 ```bash
-curl -s "http://20.226.84.78/api/v1/proveedores/recomendados?producto=PAN-550W-MONO&cantidad=999999" \
+curl -s "http://20.226.42.199/api/v1/proveedores/recomendados?producto=PAN-550W-MONO&cantidad=999999" \
   -H "X-API-Key: $CLAVE"
 ```
 
@@ -303,7 +303,7 @@ curl -s "http://20.226.84.78/api/v1/proveedores/recomendados?producto=PAN-550W-M
 ### SKU inexistente: `404`
 
 ```bash
-curl -s "http://20.226.84.78/api/v1/proveedores/recomendados?producto=MODELO-550&cantidad=2" \
+curl -s "http://20.226.42.199/api/v1/proveedores/recomendados?producto=MODELO-550&cantidad=2" \
   -H "X-API-Key: $CLAVE"
 ```
 
@@ -322,7 +322,7 @@ curl -s "http://20.226.84.78/api/v1/proveedores/recomendados?producto=MODELO-550
 ### Entrada inválida: `400`
 
 ```bash
-curl -s "http://20.226.84.78/api/v1/proveedores/recomendados?producto=PAN-550W-MONO&cantidad=0" \
+curl -s "http://20.226.42.199/api/v1/proveedores/recomendados?producto=PAN-550W-MONO&cantidad=0" \
   -H "X-API-Key: $CLAVE"
 ```
 
@@ -333,7 +333,7 @@ el parámetro `producto`.
 ### Sin credencial: `401`
 
 ```bash
-curl -s "http://20.226.84.78/api/v1/proveedores/recomendados?producto=PAN-550W-MONO&cantidad=2"
+curl -s "http://20.226.42.199/api/v1/proveedores/recomendados?producto=PAN-550W-MONO&cantidad=2"
 ```
 
 Devuelve `401` con `code: NO_AUTORIZADO` y

@@ -10,14 +10,14 @@ en nuestras decisiones internas**. Con este archivo y el
 | **Consumidores** | Grupo de paneles solares y grupo **Renewable Energy**. Para Renewable hay una hoja de integración aparte: [`para-renewable-energy.md`](para-renewable-energy.md). |
 | **Versión vigente** | **v1** (contrato **`1.1.0`**). La versión mayor viaja en la ruta (`/api/v1/...`); la menor, en el `info.version` del [`openapi.yaml`](openapi.yaml) y en el historial del final. |
 | **Contrato formal** | [`openapi.yaml`](openapi.yaml) (OpenAPI 3.0.3). |
-| **Dónde está** | **<http://20.226.84.78/>** (desplegada en la nube, 11/11/2026). También se puede levantar en local con `docker compose up`, en `http://localhost:8080`. La clave de acceso se entrega por separado: no está en el repositorio. |
+| **Dónde está** | **<http://20.226.42.199/>** (desplegada en la nube, 11/11/2026). También se puede levantar en local con `docker compose up`, en `http://localhost:8080`. La clave de acceso se entrega por separado: no está en el repositorio. |
 
 ## En 30 segundos
 
 ```bash
 # Contra la instancia desplegada
 curl -H "X-API-Key: <tu-clave>" \
-  "http://20.226.84.78/api/v1/proveedores/recomendados?producto=PAN-550W-MONO&cantidad=10&limite=2"
+  "http://20.226.42.199/api/v1/proveedores/recomendados?producto=PAN-550W-MONO&cantidad=10&limite=2"
 
 # O en local, con docker compose up
 curl -H "X-API-Key: <tu-clave>" \

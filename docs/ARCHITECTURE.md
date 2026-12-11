@@ -23,7 +23,7 @@ administra, cómo se comunican y cómo se despliegan.
 | **Capacidad que publicamos** | `GET /api/v1/proveedores/recomendados`, consumida por el grupo de paneles solares. Contrato en [`docs/contracts/`](contracts/README.md). |
 | **Capacidad que consumimos** | Catálogo y pedidos de FAV (grupo de ropa), que entra como un proveedor más. *El catálogo se importa **del FAV real desplegado** desde el 11/11, con el stock que informa su `GET /v1/disponibilidad`. Los pedidos están implementados, pero su contrato 1.2.0 quitó la consulta de estado y el webhook, así que una orden enviada no se cierra sola ([ADR-009](adr/ADR-009-consumo-proveedor.md)).* |
 | **Lenguaje** | Go, solo biblioteca estándar más pocas dependencias (`pgx`, OpenTelemetry, el driver de MongoDB y el cliente de RabbitMQ). |
-| **Despliegue** | Docker Compose, un solo comando. En la nube: **<http://20.226.84.78/>** ([`NUBE.md`](NUBE.md)). |
+| **Despliegue** | Docker Compose, un solo comando. En la nube: **<http://20.226.42.199/>** ([`NUBE.md`](NUBE.md)). |
 
 Estado al 11/11/2026: **tres servicios de dominio** (`proveedores-service`, en
 dos réplicas, `import-service` y `stock-service`), el `api-gateway` con el
@@ -295,7 +295,7 @@ Detalle y límites en [ADR-011](adr/ADR-011-observabilidad.md).
 | D10 | Resiliencia | [ADR-010](adr/ADR-010-resiliencia.md) | aceptado e implementado, con el Game Day de siete caídas medido ([`POSTMORTEM.md`](POSTMORTEM.md)); la caché como respaldo y el breaker en los pedidos siguen propuestos |
 | D11 | Observabilidad | [ADR-011](adr/ADR-011-observabilidad.md) | aceptado e implementado: logs, trazas, métricas, tablero, objetivo de servicio y alertas |
 | D12 | Balanceo de carga | [ADR-012](adr/ADR-012-balanceo-de-carga.md) | aceptado e implementado: 20 de 20 requests en `200` con una réplica caída |
-| D13 | Capacidad y costos | [ADR-013](adr/ADR-013-capacidad-y-costos.md) | aceptado e implementado: test de carga (1 200 req/s sostenidas) y la opción A desplegada en <http://20.226.84.78/> |
+| D13 | Capacidad y costos | [ADR-013](adr/ADR-013-capacidad-y-costos.md) | aceptado e implementado: test de carga (1 200 req/s sostenidas) y la opción A desplegada en <http://20.226.42.199/> |
 | D2·D3 | ABM del catálogo (quién escribe y por dónde) | [ADR-015](adr/ADR-015-abm-catalogo.md) | aceptado e implementado (30/11): el ABM escribe MongoDB y avisa por la cola; `proveedores-service` lo aplica, invalida la caché y reindexa |
 | D2·D4 | ABM de stock | [ADR-016](adr/ADR-016-abm-stock.md) | aceptado e implementado (30/11): sincrónico y sin evento, con bloqueo de fila en la modificación |
 
@@ -336,7 +336,7 @@ grupal pide actualizar.
   en `import-service/internal/resiliencia`, pero vive en el `internal` de otro
   módulo y hoy no se puede reutilizar.
 - **La nube no tiene HTTPS.** El sistema completo está desplegado en
-  <http://20.226.84.78/> (VM de Azure, 2 vCPU y 8 GB, [`NUBE.md`](NUBE.md)),
+  <http://20.226.42.199/> (VM de Azure, 2 vCPU y 8 GB, [`NUBE.md`](NUBE.md)),
   pero la URL es `http://`: para TLS hace falta un dominio y un proxy con
   certificado automático. No lo pide la consigna.
 - **Una sola VM, sin réplicas ni respaldo.** Si se cae la máquina, se cae todo:

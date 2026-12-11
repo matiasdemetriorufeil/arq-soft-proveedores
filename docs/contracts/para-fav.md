@@ -35,7 +35,7 @@ No necesita clave de API nuestra: el aviso se autentica con la firma.
 ## 1. A dónde nos avisa
 
 ```
-POST http://20.226.84.78:8081/webhooks/fav
+POST http://20.226.42.199:8081/webhooks/fav
 Content-Type: application/json
 ```
 
@@ -158,7 +158,7 @@ suyo; si no, proponemos uno nosotros.
 ## 6. Estado
 
 **De nuestro lado está todo.** El sistema está desplegado en
-<http://20.226.84.78/> con los 14 contenedores, y el receptor del webhook escucha en
+<http://20.226.42.199/> con los 14 contenedores, y el receptor del webhook escucha en
 el puerto 8081.
 
 **Falta que FAV entregue los tres datos de la sección 5.** Hasta entonces el circuito

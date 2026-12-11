@@ -17,7 +17,7 @@ en `127.0.0.1` de la VM. Sin el túnel no hay tablero, y abrirlo en el momento c
 dos de los cinco minutos.
 
 ```bash
-ssh -f -N -L 9090:127.0.0.1:9090 -L 3000:127.0.0.1:3000 azureuser@20.226.84.78
+ssh -f -N -L 9090:127.0.0.1:9090 -L 3000:127.0.0.1:3000 azureuser@20.226.42.199
 ```
 
 Después:
@@ -61,7 +61,7 @@ sudo docker compose -f docker-compose.yml -f docker-compose.nube.yml \
 Mostrar en paralelo, con la clave del consumidor:
 
 ```bash
-curl -i "http://20.226.84.78/api/v1/proveedores/recomendados?producto=PAN-550W-MONO&cantidad=10" \
+curl -i "http://20.226.42.199/api/v1/proveedores/recomendados?producto=PAN-550W-MONO&cantidad=10" \
   -H "X-API-Key: <clave>"
 ```
 
@@ -175,7 +175,7 @@ Dejar las tres alertas en `inactive` y comprobar que los 14 contenedores están
 
 ```bash
 sudo docker compose ps
-curl -s -o /dev/null -w "%{http_code}\n" http://20.226.84.78/readyz
+curl -s -o /dev/null -w "%{http_code}\n" http://20.226.42.199/readyz
 ```
 
 Verificado después del ensayo del 11/11: 13 servicios *healthy* (Grafana no declara
