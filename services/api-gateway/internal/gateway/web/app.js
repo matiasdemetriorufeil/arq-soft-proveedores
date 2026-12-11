@@ -319,6 +319,7 @@ let proveedoresABM = null;   // null = todavía no se cargó
 let editando = null;         // código del proveedor en edición, o null
 
 const CAT = "/api/v1/catalogo/proveedores";
+const CATALOGO_REAL = "/api/v1/proveedores/catalogo";
 
 // --- Panel de respuesta -------------------------------------------------
 function mostrarResultado(titulo, status, datos, nota) {
@@ -352,16 +353,88 @@ $("abm-cerrar").addEventListener("click", () => { $("abm-respuesta").hidden = tr
 const NOTA_202 = "Cambio registrado. Puede tardar unos segundos en verse en el ranking y en el buscador.";
 
 // --- Proveedores --------------------------------------------------------
+// cargarProveedores arma la lista de administración juntando las dos mitades
+// del catálogo, que viven en servicios distintos y en bases distintas:
+//
+//   - proveedores-service / PostgreSQL: el catálogo que se está sirviendo. Es la
+//     verdad de lo que ve un comprador, e incluye los proveedores del arranque.
+//   - import-service / MongoDB: lo que el ABM declaró, con su secuencia.
+//
+// Ninguno de los dos alcanza solo. El ABM no conoce lo que no pasó por él, y el
+// catálogo no sabe qué proveedor gobierna el ABM ni con qué código. La
+// composición pasa acá, en el borde, porque un servicio no lee la base de otro.
+//
+// Un proveedor puede estar en los dos (gobernado), solo en el catálogo (del
+// arranque, todavía sin adoptar) o solo en el ABM (recién creado, con su evento
+// sin aplicar).
 async function cargarProveedores() {
-  try {
-    const r = await api("GET", CAT);
-    proveedoresABM = (r && r.proveedores) || [];
-  } catch (e) {
-    proveedoresABM = [];
-    mostrarError("No se pudo leer el catálogo del ABM", e);
-  }
+  const [abm, real] = await Promise.allSettled([
+    api("GET", CAT),
+    api("GET", CATALOGO_REAL),
+  ]);
+
+  const deABM = abm.status === "fulfilled" ? (abm.value.proveedores || []) : [];
+  const deReal = real.status === "fulfilled" ? (real.value.proveedores || []) : [];
+
+  const errores = [];
+  if (abm.status === "rejected") errores.push(explicar("No se pudo leer lo que administra el ABM", abm.reason, ""));
+  if (real.status === "rejected") errores.push(explicar("No se pudo leer el catálogo publicado", real.reason, ""));
+
+  const porID = new Map();
+  deReal.forEach((p) => {
+    porID.set(p.id, {
+      id: p.id,
+      codigo: "prov-" + p.id,
+      nombre: p.nombre,
+      cuit: p.cuit,
+      secuencia: null,
+      baja: false,
+      gobernado: false,
+      enCatalogo: true,
+      // Las ofertas publicadas ya tienen la forma de un producto del ABM.
+      productos: p.ofertas || [],
+    });
+  });
+
+  deABM.forEach((p) => {
+    const previo = porID.get(p.id);
+    if (!previo) {
+      porID.set(p.id, { ...p, gobernado: true, enCatalogo: false, productos: p.productos || [] });
+      return;
+    }
+    // Está en los dos. El código y la secuencia los manda el ABM; el CUIT, el
+    // catálogo, porque el ABM lo deja vacío al adoptar.
+    //
+    // Y los productos los manda el catálogo, no el ABM: son las ofertas que el
+    // proveedor tiene publicadas, que es lo que un comprador ve y lo que hay
+    // que poder editar. El ABM solo conoce lo que pasó por él, así que uno
+    // recién adoptado no declaró ninguna y mostraría la tabla vacía teniendo
+    // diecisiete ofertas vivas.
+    porID.set(p.id, {
+      ...previo,
+      codigo: p.codigo,
+      nombre: p.nombre || previo.nombre,
+      cuit: previo.cuit || p.cuit,
+      secuencia: p.secuencia,
+      baja: p.baja,
+      gobernado: true,
+    });
+  });
+
+  proveedoresABM = [...porID.values()].sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+  if (errores.length > 0) $("abm-detalle-error").textContent = errores.join(" · ");
   pintarProveedores();
   pintarSelect();
+}
+
+// asegurarGobernado adopta el proveedor si el ABM todavía no lo gobierna, para
+// que la pantalla no obligue a un paso previo que es puro detalle de
+// implementación. Devuelve el proveedor ya gobernado, o null si falló.
+async function asegurarGobernado(p) {
+  if (p.gobernado && !p.baja) return p;
+  await api("POST", CAT, { cuerpo: { codigo: "prov-" + p.id, nombre: p.nombre, id: p.id } });
+  await cargarProveedores();
+  return (proveedoresABM || []).find((x) => x.id === p.id && x.gobernado && !x.baja) || null;
 }
 
 $("abm-refrescar").addEventListener("click", cargarProveedores);
@@ -412,9 +485,9 @@ function pintarProveedores() {
     if (p.baja) tr.className = "baja";
     tr.append(
       celda(p.codigo), celda(p.nombre), celda(p.cuit || "—"),
-      celda(p.id, "num"), celda(p.secuencia, "num"),
+      celda(p.id, "num"), celda(p.secuencia == null ? "—" : p.secuencia, "num"),
       celda((p.productos || []).length, "num"),
-      celda(p.baja ? "dado de baja" : "activo"),
+      celda(p.baja ? "dado de baja" : (p.gobernado ? "editado acá" : "del catálogo")),
     );
     const acc = document.createElement("td");
     acc.className = "acciones-celda";
@@ -429,13 +502,13 @@ function pintarProveedores() {
       // original —los que el ABM adoptó, con id por debajo de 1000— eso borraría
       // datos que no creó el ABM, así que no se ofrece: sus productos se dan de
       // baja de a uno en el bloque B.
-      if (p.id >= 1000) {
+      if (p.gobernado && p.id >= 1000) {
         acc.appendChild(botonDoble("Baja", "peligro", () => bajaProveedor(p.codigo)));
       } else {
         const nota = document.createElement("span");
         nota.className = "detalle";
-        nota.textContent = "del catálogo original";
-        nota.title = "No se puede dar de baja desde acá: sus productos se gestionan de a uno.";
+        nota.textContent = "catálogo original";
+        nota.title = "Sus productos se dan de baja de a uno, abajo: la baja completa borraría ofertas que no se declararon acá.";
         acc.appendChild(nota);
       }
     }
@@ -605,11 +678,18 @@ $("form-producto").addEventListener("submit", async (ev) => {
   const boton = ev.target.querySelector('button[type="submit"]');
   boton.disabled = true;
   try {
-    const r = await api("PUT", `${CAT}/${encodeURIComponent(p.codigo)}/productos/${encodeURIComponent(sku)}`,
+    // Si el proveedor viene del catálogo del arranque, el ABM tiene que
+    // gobernarlo antes de poder publicar un cambio suyo. Pasa acá y no se le
+    // pide al usuario: desde la pantalla es un solo "guardar".
+    const g = await asegurarGobernado(p);
+    if (!g) { mostrarResultado("No se pudo preparar el proveedor", 409, { detail: "Volvé a intentar en unos segundos." }, ""); return; }
+    const r = await api("PUT", `${CAT}/${encodeURIComponent(g.codigo)}/productos/${encodeURIComponent(sku)}`,
       { cuerpo, conEstado: true });
-    mostrarResultado(`Producto “${sku}” guardado en “${p.codigo}”`, r.status, r.datos, NOTA_202);
+    mostrarResultado(`Producto “${sku}” guardado en “${g.nombre}”`, r.status, r.datos, NOTA_202);
     $("abm-prod-titulo").textContent = "Alta o modificación de producto";
     await cargarProveedores();
+    $("abm-prov-sel").value = g.codigo;
+    pintarProductos();
   } catch (e) {
     mostrarError("No se pudo guardar el producto", e);
   } finally {
@@ -619,7 +699,10 @@ $("form-producto").addEventListener("submit", async (ev) => {
 
 async function bajaProducto(codigo, sku) {
   try {
-    const r = await api("DELETE", `${CAT}/${encodeURIComponent(codigo)}/productos/${encodeURIComponent(sku)}`, { conEstado: true });
+    const p = (proveedoresABM || []).find((x) => x.codigo === codigo);
+    const g = p ? await asegurarGobernado(p) : null;
+    const destino = g ? g.codigo : codigo;
+    const r = await api("DELETE", `${CAT}/${encodeURIComponent(destino)}/productos/${encodeURIComponent(sku)}`, { conEstado: true });
     mostrarResultado(`Producto “${sku}” dado de baja`, r.status, r.datos,
       NOTA_202 + " Si ningún otro proveedor lo ofrece, el producto deja de estar disponible.");
     await cargarProveedores();
@@ -634,32 +717,22 @@ async function bajaProducto(codigo, sku) {
 // hace falta: el upsert del consumidor conserva el que ya está en PostgreSQL.
 async function editarOferta(oferta) {
   document.querySelector('.pestana[data-vista="administrar"]').click();
-  const codigo = "prov-" + oferta.proveedor_id;
   if (proveedoresABM === null) await cargarProveedores();
 
-  let p = (proveedoresABM || []).find((x) => x.id === oferta.proveedor_id && !x.baja);
+  const p = (proveedoresABM || []).find((x) => x.id === oferta.proveedor_id && !x.baja);
   if (!p) {
-    try {
-      const r = await api("POST", CAT, { cuerpo: { codigo, nombre: oferta.proveedor_nombre, id: oferta.proveedor_id }, conEstado: true });
-      mostrarResultado(`“${oferta.proveedor_nombre}” ya se puede editar`, r.status, r.datos,
-        "Este proveedor venía del catálogo original. Ahora sus precios y su stock se editan desde acá.");
-      await cargarProveedores();
-      p = (proveedoresABM || []).find((x) => x.id === oferta.proveedor_id && !x.baja);
-    } catch (e) {
-      mostrarError(`No se pudo preparar “${oferta.proveedor_nombre}” para editarlo`, e);
-      return;
-    }
+    mostrarResultado("Ese proveedor no está en el catálogo", 404,
+      { detail: "Actualizá la lista de arriba y volvé a intentar." }, "");
+    return;
   }
-  if (!p) return;
 
   $("abm-prov-sel").value = p.codigo;
   pintarProductos();
 
-  // Si el ABM ya tiene ese producto, se cargan sus datos; si no, los del
-  // ranking, que es lo que hoy está publicado.
   const guardado = (p.productos || []).find((x) => x.sku === skuElegido);
   if (guardado) {
     cargarProductoEnForm(guardado);
+    $("abm-prod-titulo").textContent = `Modificar “${skuElegido}” de ${p.nombre}`;
   } else {
     const f = $("form-producto");
     f.sku.value = skuElegido;
@@ -671,7 +744,7 @@ async function editarOferta(oferta) {
     f.cantidad_minima_descuento.value = 0;
     f.flete.value = oferta.flete || 0;
     f.stock_disponible.value = oferta.stock_disponible;
-    $("abm-prod-titulo").textContent = `Editar “${skuElegido}” de ${oferta.proveedor_nombre}`;
+    $("abm-prod-titulo").textContent = `Editar “${skuElegido}” de ${p.nombre}`;
     f.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 }

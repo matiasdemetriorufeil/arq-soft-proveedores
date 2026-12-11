@@ -191,8 +191,13 @@ func run(log *slog.Logger) error {
 	// de que corra el middleware de log, que por eso emite su línea con trace_id.
 	handler := otelhttp.NewHandler(
 		httpadapter.NuevoHandler(httpadapter.Config{
-			Repo:     lectura,
-			Salud:    repo,
+			Repo:  lectura,
+			Salud: repo,
+			// El listado de administración va directo al repositorio, sin la
+			// caché: es lectura de todo el catálogo y se pide de a una vez, así
+			// que cachearla solo serviría para servir datos viejos justo cuando
+			// alguien está por editarlos.
+			Catalogo: repo,
 			Buscador: buscador,
 			APIKeys:  cfg.apiKeys,
 			Logger:   log,

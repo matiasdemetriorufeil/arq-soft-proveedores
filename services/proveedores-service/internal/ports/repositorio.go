@@ -19,6 +19,37 @@ type OfertasRepo interface {
 	OfertasPorProducto(ctx context.Context, sku string) ([]domain.Oferta, error)
 }
 
+// ProveedorDelCatalogo es un proveedor con las ofertas que tiene publicadas.
+// Es lo que necesita una pantalla de administración para listar el catálogo
+// completo, no solo lo que pasó por el ABM.
+type ProveedorDelCatalogo struct {
+	ID      int64               `json:"id"`
+	Nombre  string              `json:"nombre"`
+	CUIT    string              `json:"cuit"`
+	Ofertas []OfertaDelCatalogo `json:"ofertas"`
+}
+
+// OfertaDelCatalogo es una oferta tal como está guardada, sin evaluar para
+// ninguna cantidad: el precio de lista, no el costo total.
+type OfertaDelCatalogo struct {
+	SKU                     string  `json:"sku"`
+	Nombre                  string  `json:"nombre"`
+	Categoria               string  `json:"categoria"`
+	Unidad                  string  `json:"unidad"`
+	PrecioUnitario          float64 `json:"precio_unitario"`
+	DescuentoPct            float64 `json:"descuento_pct"`
+	CantidadMinimaDescuento int     `json:"cantidad_minima_descuento"`
+	Flete                   float64 `json:"flete"`
+	StockDisponible         int     `json:"stock_disponible"`
+}
+
+// CatalogoRepo es el puerto de lectura del catálogo completo. Lo usa la
+// administración: a diferencia del ranking, que responde por un SKU y una
+// cantidad, acá hace falta recorrer todo lo que hay.
+type CatalogoRepo interface {
+	ProveedoresDelCatalogo(ctx context.Context) ([]ProveedorDelCatalogo, error)
+}
+
 // Salud es el puerto que usa el chequeo de readiness.
 type Salud interface {
 	Ping(ctx context.Context) error

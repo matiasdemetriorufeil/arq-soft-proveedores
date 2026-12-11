@@ -23,6 +23,10 @@ const (
 	rutaCapacidad = "/api/v1/proveedores/recomendados"
 	// rutaBusqueda no es parte del contrato publicado: la usa el frontend.
 	rutaBusqueda = "/api/v1/productos/buscar"
+	// rutaCatalogo lista el catálogo completo para la pantalla de
+	// administración. Tampoco es parte del contrato publicado. Va al mismo
+	// balanceo que la capacidad: es una lectura más de proveedores-service.
+	rutaCatalogo = "/api/v1/proveedores/catalogo"
 	rutaSalud    = "/healthz"
 	rutaListo    = "/readyz"
 )
@@ -117,6 +121,7 @@ func NuevoHandler(cfg Config) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET "+rutaCapacidad, protegida(http.HandlerFunc(p.reenviar)))
 	mux.Handle("GET "+rutaBusqueda, protegida(http.HandlerFunc(p.reenviar)))
+	mux.Handle("GET "+rutaCatalogo, protegida(http.HandlerFunc(p.reenviar)))
 	if cfg.StockURL != nil {
 		mux.Handle(prefijoStock, protegida(nuevoProxyDirecto("stock-service", cfg.StockURL, p.timeout, cfg.Logger)))
 	}

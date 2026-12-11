@@ -21,9 +21,85 @@ type Repo struct {
 }
 
 var (
-	_ ports.OfertasRepo = (*Repo)(nil)
-	_ ports.Salud       = (*Repo)(nil)
+	_ ports.OfertasRepo  = (*Repo)(nil)
+	_ ports.CatalogoRepo = (*Repo)(nil)
+	_ ports.Salud        = (*Repo)(nil)
 )
+
+// queryCatalogo trae el catálogo entero en una consulta, ordenado por proveedor
+// y por SKU, para poder agruparlo recorriendo las filas una sola vez. El LEFT
+// JOIN incluye a los proveedores que no tienen ninguna oferta: también hay que
+// poder administrarlos.
+const queryCatalogo = `
+SELECT pr.id, pr.nombre, pr.cuit,
+       o.producto_sku, p.nombre, p.categoria, p.unidad,
+       o.precio_unitario, o.descuento_pct, o.cantidad_minima_descuento,
+       o.flete, o.stock_disponible
+  FROM proveedores pr
+  LEFT JOIN ofertas o ON o.proveedor_id = pr.id
+  LEFT JOIN productos p ON p.sku = o.producto_sku
+ ORDER BY pr.nombre, o.producto_sku`
+
+// ProveedoresDelCatalogo devuelve todos los proveedores con sus ofertas.
+func (r *Repo) ProveedoresDelCatalogo(ctx context.Context) ([]ports.ProveedorDelCatalogo, error) {
+	ctx, cancel := context.WithTimeout(ctx, TimeoutConsulta)
+	defer cancel()
+
+	rows, err := r.pool.Query(ctx, queryCatalogo)
+	if err != nil {
+		return nil, fmt.Errorf("consultar el catálogo: %w", err)
+	}
+	defer rows.Close()
+
+	proveedores := make([]ports.ProveedorDelCatalogo, 0, 16)
+	for rows.Next() {
+		var (
+			id                          int64
+			nombre, cuit                string
+			sku, pNombre, pCat, pUnidad *string
+			precio, desc, flete         *float64
+			minDesc, stock              *int32
+		)
+		if err := rows.Scan(&id, &nombre, &cuit, &sku, &pNombre, &pCat, &pUnidad,
+			&precio, &desc, &minDesc, &flete, &stock); err != nil {
+			return nil, fmt.Errorf("leer el catálogo: %w", err)
+		}
+		// Las filas vienen ordenadas por proveedor, así que basta mirar la última.
+		if len(proveedores) == 0 || proveedores[len(proveedores)-1].ID != id {
+			proveedores = append(proveedores, ports.ProveedorDelCatalogo{
+				ID: id, Nombre: nombre, CUIT: cuit,
+				Ofertas: make([]ports.OfertaDelCatalogo, 0, 4),
+			})
+		}
+		if sku == nil {
+			continue // proveedor sin ofertas
+		}
+		p := &proveedores[len(proveedores)-1]
+		p.Ofertas = append(p.Ofertas, ports.OfertaDelCatalogo{
+			SKU:                     *sku,
+			Nombre:                  valor(pNombre),
+			Categoria:               valor(pCat),
+			Unidad:                  valor(pUnidad),
+			PrecioUnitario:          *precio,
+			DescuentoPct:            *desc,
+			CantidadMinimaDescuento: int(*minDesc),
+			Flete:                   *flete,
+			StockDisponible:         int(*stock),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("recorrer el catálogo: %w", err)
+	}
+	return proveedores, nil
+}
+
+// valor desreferencia un texto que puede venir nulo del LEFT JOIN.
+func valor(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
 
 // NuevoRepo crea el repositorio sobre un pool ya abierto.
 func NuevoRepo(pool *pgxpool.Pool) *Repo {

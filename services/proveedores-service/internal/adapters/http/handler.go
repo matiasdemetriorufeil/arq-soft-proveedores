@@ -20,17 +20,24 @@ type Config struct {
 	Salud ports.Salud
 	// Buscador es opcional: sin él, la búsqueda responde 503 y la capacidad sigue.
 	Buscador ports.BuscadorProductos
+	// Catalogo es opcional: solo lo usa el listado de administración.
+	Catalogo ports.CatalogoRepo
 	APIKeys  []string
 	Logger   *slog.Logger
 }
 
 // NuevoHandler arma el router con sus middlewares.
 func NuevoHandler(cfg Config) http.Handler {
-	h := &handler{repo: cfg.Repo, salud: cfg.Salud, buscador: cfg.Buscador}
+	h := &handler{repo: cfg.Repo, salud: cfg.Salud, buscador: cfg.Buscador, catalogo: cfg.Catalogo}
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /api/v1/proveedores/recomendados",
 		conAPIKey(cfg.APIKeys, http.HandlerFunc(h.recomendados)))
+	// El listado del catálogo completo. Va en una ruta más específica que la raíz
+	// de /proveedores para no pisar /recomendados, que ServeMux resuelve por
+	// especificidad pero conviene dejar explícito.
+	mux.Handle("GET /api/v1/proveedores/catalogo",
+		conAPIKey(cfg.APIKeys, http.HandlerFunc(h.catalogoCompleto)))
 	mux.Handle("GET /api/v1/productos/buscar",
 		conAPIKey(cfg.APIKeys, http.HandlerFunc(h.buscar)))
 	mux.HandleFunc("GET /healthz", h.healthz)
@@ -43,6 +50,29 @@ type handler struct {
 	repo     ports.OfertasRepo
 	salud    ports.Salud
 	buscador ports.BuscadorProductos
+	catalogo ports.CatalogoRepo
+}
+
+// catalogoCompleto devuelve todos los proveedores con sus ofertas tal como están
+// guardadas. Es lectura de administración: no evalúa ninguna cantidad, no pasa
+// por la caché y no toca el dominio, porque no hay ninguna regla que aplicar.
+func (h *handler) catalogoCompleto(w http.ResponseWriter, r *http.Request) {
+	if h.catalogo == nil {
+		escribirProblema(w, r, http.StatusServiceUnavailable, CodigoNoDisponible,
+			"el listado del catálogo no está disponible")
+		return
+	}
+	proveedores, err := h.catalogo.ProveedoresDelCatalogo(r.Context())
+	switch {
+	case err != nil && r.Context().Err() != nil:
+		return // el cliente canceló la request
+	case err != nil:
+		LoggerDe(r.Context()).ErrorContext(r.Context(), "falla al listar el catálogo", "error", err.Error())
+		escribirProblema(w, r, http.StatusServiceUnavailable, CodigoNoDisponible,
+			"el almacenamiento de ofertas no está disponible; reintentar más tarde")
+		return
+	}
+	escribirJSON(w, http.StatusOK, map[string]any{"proveedores": proveedores})
 }
 
 func (h *handler) recomendados(w http.ResponseWriter, r *http.Request) {
